@@ -8,77 +8,67 @@ import {
 } from 'lucide-react';
 import { Button, Card, EmptyState, PageHeader } from '../components/ui';
 import { useAnalysis } from '../context/useAnalysis';
-import { useAuth } from '../context/useAuth';
-import { downloadAnalysisExport, requestBackend } from '../lib/backendApi';
+import { analysesApi } from '../lib/endpoints';
 import {
   formatAnalysisTitle,
   formatDecimal,
   formatGBP,
   formatNumber,
   getClusterColor,
-} from '../data/mockAnalyses';
+} from '../lib/format';
+import {
+  buildBackendRecommendationsBySegment,
+  buildCustomerInsightsModel,
+  buildSegmentActionDetails,
+} from '../lib/insights';
 
 export default function CustomerInsightsPage() {
   const navigate = useNavigate();
-  const { activeAnalysis, showToast } = useAnalysis();
-  const { session } = useAuth();
-
+  const { activeAnalysis, showToast, exportAnalysis } = useAnalysis();
+  const [exportingFormat, setExportingFormat] = useState('');
   const [exportOpen, setExportOpen] = useState(false);
+  const [supplementalInsights, setSupplementalInsights] = useState({ id: null, items: null });
   const exportMenuRef = useRef(null);
-  const [retryCount, setRetryCount] = useState(0);
-  const [apiState, setApiState] = useState({
-    key: '',
-    loading: false,
-    insights: null,
-    segments: null,
-    error: '',
-  });
-  const analysisId = activeAnalysis?.id;
-  const token = session?.accessToken;
-  const resourceKey = `${analysisId || ''}:${token || ''}:${retryCount}`;
 
+  const clusters = useMemo(
+    () => activeAnalysis?.clusters || [],
+    [activeAnalysis]
+  );
+
+  const backendRecsBySegment = useMemo(
+    () => buildBackendRecommendationsBySegment(activeAnalysis?.customers || [], clusters),
+    [activeAnalysis?.customers, clusters]
+  );
+
+  const hasCustomerRecommendations = useMemo(
+    () => Object.values(backendRecsBySegment).some((list) => list.length > 0),
+    [backendRecsBySegment]
+  );
+
+  // Fallback ringan ke endpoint /insights hanya bila record pelanggan tidak memuat recommended_action.
   useEffect(() => {
-    if (!analysisId) return undefined;
-
+    if (
+      !activeAnalysis?.id ||
+      activeAnalysis.modelStatus !== 'completed' ||
+      clusters.length === 0 ||
+      hasCustomerRecommendations
+    ) {
+      return undefined;
+    }
     let cancelled = false;
-
-    Promise.all([
-      requestBackend(
-        `/analyses/${encodeURIComponent(analysisId)}/insights`,
-        { token }
-      ),
-      requestBackend(
-        `/analyses/${encodeURIComponent(analysisId)}/segments?limit=1`,
-        { token }
-      ),
-    ])
-      .then(([insights, segments]) => {
-        if (!cancelled) {
-          setApiState({
-            key: resourceKey,
-            loading: false,
-            insights,
-            segments,
-            error: '',
-          });
+    const targetId = activeAnalysis.id;
+    analysesApi
+      .insights(targetId)
+      .then((res) => {
+        if (!cancelled && res?.status === 'completed') {
+          setSupplementalInsights({ id: targetId, items: res.items || [] });
         }
       })
-      .catch((error) => {
-        if (!cancelled) {
-          setApiState({
-            key: resourceKey,
-            loading: false,
-            insights: null,
-            segments: null,
-            error: error.message,
-          });
-        }
-      });
-
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [analysisId, token, resourceKey, retryCount]);
+  }, [activeAnalysis?.id, activeAnalysis?.modelStatus, clusters.length, hasCustomerRecommendations]);
 
   useEffect(() => {
     if (!exportOpen) return undefined;
@@ -101,59 +91,10 @@ export default function CustomerInsightsPage() {
     };
   }, [exportOpen]);
 
-  const currentApiState =
-    apiState.key === resourceKey ? apiState : { loading: Boolean(analysisId) };
-  const apiData = useMemo(() => {
-    if (
-      currentApiState.insights?.status !== 'completed' ||
-      currentApiState.segments?.status !== 'completed'
-    ) {
-      return null;
-    }
-
-    const insightItems = currentApiState.insights.items || [];
-    const levels = currentApiState.segments.summary?.levels || [];
-    const segments = currentApiState.segments;
-    const total = (segments.summary?.segments || []).reduce(
-      (sum, item) => sum + item.customers,
-      0
-    );
-    const highLoyalty = levels
-      .filter((item) => ['Tinggi', 'Sangat Tinggi'].includes(item.name))
-      .reduce((sum, item) => sum + item.customers, 0);
-    const clusters = (segments.names || []).map((segment, index) => {
-      const center = segments.centers?.[index] || [0, 0, 0];
-      const recommendations = insightItems
-        .filter((item) => item.segment === segment)
-        .map((item) => ({
-          action: item.recommended_action,
-          customers: item.customers,
-        }));
-      return {
-        code: segment,
-        segment,
-        count:
-          segments.summary?.segments?.find((item) => item.name === segment)
-            ?.customers || 0,
-        center: {
-          recency: center[0],
-          frequency: center[1],
-          monetary: center[2],
-        },
-        recommendations,
-      };
-    });
-
-    return {
-      total,
-      highLoyaltyPct: total ? Math.round((highLoyalty / total) * 100) : 0,
-      clusterCount: clusters.length,
-      summaryText:
-        `${formatNumber(total)} pelanggan terbagi ke dalam ${clusters.length} segmen. ` +
-        'Rekomendasi di bawah merupakan agregasi tindakan yang dikembalikan API Insights.',
-      clusters,
-    };
-  }, [currentApiState.insights, currentApiState.segments]);
+  const insights = useMemo(
+    () => buildCustomerInsightsModel(activeAnalysis),
+    [activeAnalysis]
+  );
 
   if (!activeAnalysis) {
     return (
@@ -179,46 +120,55 @@ export default function CustomerInsightsPage() {
     );
   }
 
-  if (currentApiState.loading) {
+  if (activeAnalysis.modelStatus === 'running') {
     return (
       <div className="space-y-6 page-animate">
         <PageHeader
           title="Customer Insights"
-          description={`Memuat insight untuk ${formatAnalysisTitle(activeAnalysis)} dari backend.`}
+          description="Strategi pelanggan berdasarkan hasil analisis Anda."
         />
-        <Card padding="p-8 text-center text-[13px] text-ink-muted">
-          Mengambil ringkasan Insights dan distribusi segmentasi dari API...
+        <Card padding="p-8 text-center space-y-3 max-w-xl mx-auto">
+          <div className="text-[15px] font-semibold text-ink">
+            Model sedang diproses...
+          </div>
+          <div className="h-2 max-w-md mx-auto rounded-full bg-canvas overflow-hidden">
+            <div className="h-full bg-cobalt w-3/4 animate-pulse rounded-full" />
+          </div>
+          <p className="text-[13px] text-ink-muted">
+            Ringkasan insight akan tersedia setelah pemodelan selesai.
+          </p>
         </Card>
       </div>
     );
   }
 
-  if (currentApiState.error) {
+  if (activeAnalysis.modelStatus === 'failed') {
     return (
       <div className="space-y-6 page-animate">
         <PageHeader
           title="Customer Insights"
-          description={`Insight untuk ${formatAnalysisTitle(activeAnalysis)}.`}
+          description="Strategi pelanggan berdasarkan hasil analisis Anda."
         />
-        <Card padding="p-6" className="space-y-3">
-          <div role="alert" className="text-[13px] text-red-700">
-            Gagal mengambil Customer Insights dari backend: {currentApiState.error}
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setRetryCount((count) => count + 1)}
-          >
-            Coba lagi
-          </Button>
-        </Card>
+        <EmptyState
+          icon={Compass}
+          title="Pemodelan Gagal Diselesaikan"
+          description={
+            activeAnalysis.modelError ||
+            `Pemodelan pada ${formatAnalysisTitle(activeAnalysis)} gagal diselesaikan. Periksa pengaturan dan jalankan ulang melalui Fuzzy Model.`
+          }
+          primaryAction={{
+            label: 'Buka Fuzzy Model',
+            onClick: () => navigate('/analysis/model'),
+          }}
+        />
       </div>
     );
   }
 
   if (
-    currentApiState.insights?.status === 'not_run' ||
-    currentApiState.segments?.status === 'not_run'
+    activeAnalysis.modelStatus !== 'completed' ||
+    !insights ||
+    clusters.length === 0
   ) {
     return (
       <div className="space-y-6 page-animate">
@@ -229,7 +179,7 @@ export default function CustomerInsightsPage() {
         <EmptyState
           icon={Compass}
           title="Hasil Model Belum Tersedia"
-          description="Backend menyatakan model fuzzy untuk analisis ini belum dijalankan."
+          description={`Analisis ${formatAnalysisTitle(activeAnalysis)} belum memiliki hasil segmentasi. Jalankan model terlebih dahulu untuk menyusun strategi pelanggan.`}
           primaryAction={{
             label: 'Buka Fuzzy Model',
             onClick: () => navigate('/analysis/model'),
@@ -239,33 +189,27 @@ export default function CustomerInsightsPage() {
     );
   }
 
-  if (!apiData) {
-    return (
-      <div className="space-y-6 page-animate">
-        <PageHeader
-          title="Customer Insights"
-          description={`Insight untuk ${formatAnalysisTitle(activeAnalysis)}.`}
-        />
-        <Card padding="p-6" className="text-[13px] text-red-700">
-          Backend mengembalikan bentuk data Insights atau Segments yang tidak dikenali.
-        </Card>
-      </div>
-    );
-  }
-
+  // GET /analyses/{id}/export?format=csv|xlsx|pdf via AnalysisContext
   const handleExport = async (format) => {
+    if (exportingFormat) return;
     setExportOpen(false);
+    setExportingFormat(format);
     try {
-      await downloadAnalysisExport(analysisId, format, token);
-      showToast(`Ekspor ${format.toUpperCase()} berhasil diunduh.`);
-    } catch (error) {
-      showToast(`Gagal mengekspor ${format.toUpperCase()}: ${error.message}`);
+      const filename = await exportAnalysis(activeAnalysis.id, format);
+      showToast(`File ${filename} berhasil diunduh.`);
+    } catch (err) {
+      showToast(err.message || `Ekspor ${format.toUpperCase()} gagal.`);
+    } finally {
+      setExportingFormat('');
     }
   };
 
   const goToSegmentCustomers = (clusterCode) => {
     navigate(`/analysis/customers?cluster=${encodeURIComponent(clusterCode)}`);
   };
+
+  const fallbackItems =
+    supplementalInsights.id === activeAnalysis.id ? supplementalInsights.items || [] : [];
 
   return (
     <div className="space-y-6 page-animate">
@@ -288,6 +232,8 @@ export default function CustomerInsightsPage() {
               pill
               size="md"
               onClick={() => setExportOpen((prev) => !prev)}
+              loading={Boolean(exportingFormat)}
+              disabled={Boolean(exportingFormat)}
               aria-expanded={exportOpen}
               aria-haspopup="menu"
               className="text-[13px] px-4 py-2 h-auto gap-2"
@@ -308,30 +254,22 @@ export default function CustomerInsightsPage() {
                 aria-label="Pilihan ekspor laporan"
                 className="absolute right-0 mt-2 w-48 rounded-xl bg-surface border border-line shadow-dropdown py-1.5 z-30 text-[13px]"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => handleExport('csv')}
-                  className="w-full text-left px-3.5 py-2 text-ink hover:bg-canvas transition-colors cursor-pointer"
-                >
-                  CSV
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => handleExport('xlsx')}
-                  className="w-full text-left px-3.5 py-2 text-ink hover:bg-canvas transition-colors cursor-pointer"
-                >
-                  XLSX
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => handleExport('pdf')}
-                  className="w-full text-left px-3.5 py-2 text-ink hover:bg-canvas transition-colors cursor-pointer"
-                >
-                  PDF
-                </button>
+                {[
+                  { format: 'pdf', label: 'PDF', hint: 'Laporan ringkas' },
+                  { format: 'xlsx', label: 'XLSX', hint: '6 sheet' },
+                  { format: 'csv', label: 'CSV', hint: 'Per pelanggan' },
+                ].map((item) => (
+                  <button
+                    key={item.format}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleExport(item.format)}
+                    className="w-full text-left px-3.5 py-2 text-ink hover:bg-canvas transition-colors cursor-pointer flex items-center justify-between"
+                  >
+                    <span>{item.label}</span>
+                    <span className="text-[11px] text-ink-muted">{item.hint}</span>
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -347,7 +285,7 @@ export default function CustomerInsightsPage() {
               <span>Ringkasan Analisis</span>
             </div>
             <p className="text-[14px] text-ink leading-relaxed">
-              {apiData.summaryText}
+              {insights.summaryText}
             </p>
           </div>
 
@@ -355,25 +293,33 @@ export default function CustomerInsightsPage() {
             <div className="pr-4 sm:pr-6">
               <div className="text-[11.5px] text-ink-muted">Total Pelanggan</div>
               <div className="font-kpi text-[22px] sm:text-[24px] text-ink mt-0.5 leading-tight">
-                {formatNumber(apiData.total)}
+                {formatNumber(insights.total)}
               </div>
             </div>
 
             <div className="px-4 sm:px-6">
               <div className="text-[11.5px] text-ink-muted">
-                Loyalitas Tinggi
+                {insights.hasLoyaltyDist
+                  ? 'Loyalitas Tinggi'
+                  : 'Rata-rata Loyalitas'}
               </div>
               <div className="font-kpi text-[22px] sm:text-[24px] text-cobalt mt-0.5 leading-tight">
-                {apiData.highLoyaltyPct}%
+                {insights.hasLoyaltyDist
+                  ? `${insights.highLoyaltyPct}%`
+                  : insights.avgLoyaltyScore}
               </div>
             </div>
 
             <div className="pl-4 sm:pl-6">
               <div className="text-[11.5px] text-ink-muted">
-                Jumlah Segmen
+                {insights.reactivationTarget
+                  ? 'Segmen Reaktivasi'
+                  : 'Jumlah Segmen'}
               </div>
               <div className="font-kpi text-[22px] sm:text-[24px] text-tangerine-dark mt-0.5 leading-tight">
-                {apiData.clusterCount}
+                {insights.reactivationTarget
+                  ? `${insights.reactivationPct}%`
+                  : insights.clusterCount}
               </div>
             </div>
           </div>
@@ -392,12 +338,21 @@ export default function CustomerInsightsPage() {
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-          {apiData.clusters.map((cl, idx) => {
-            const pct = formatDecimal((cl.count / apiData.total) * 100, 1);
+          {clusters.map((cl, idx) => {
+            const pct = formatDecimal((cl.count / insights.total) * 100, 1);
+            const hasScore =
+              cl.avgScore !== null && cl.avgScore !== undefined;
             const clusterColor = getClusterColor(idx);
-            const actions = cl.recommendations.map((item) =>
-              `${formatNumber(item.customers)} pelanggan: ${item.action}`
-            );
+            const details = buildSegmentActionDetails(cl);
+            const directRecs = backendRecsBySegment[cl.code] || [];
+            const backendRecs = directRecs.length
+              ? directRecs
+              : fallbackItems
+                  .filter((item) => item.segment === cl.segment)
+                  .map((item) => ({
+                    action: item.recommended_action,
+                    customers: item.customers,
+                  }));
 
             return (
               <Card key={cl.code} padding="p-5 space-y-4">
@@ -418,7 +373,7 @@ export default function CustomerInsightsPage() {
                   </span>
                 </div>
 
-                {/* B. Key Metrics */}
+                {/* B. Key Metrics & Average Loyalty Score Bar */}
                 <div className="flex flex-wrap items-end justify-between gap-4">
                   <div>
                     <div className="font-kpi text-[26px] text-ink leading-none tabular">
@@ -429,16 +384,35 @@ export default function CustomerInsightsPage() {
                     </div>
                   </div>
 
+                  {hasScore && (
+                    <div className="w-40 space-y-1.5">
+                      <div className="flex items-baseline justify-between text-[12px] tabular">
+                        <span className="text-ink-muted">Skor loyalitas</span>
+                        <span className="font-semibold text-ink">
+                          {formatDecimal(cl.avgScore, 1)}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-canvas overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${Math.min(100, Math.max(0, cl.avgScore)).toFixed(1)}%`,
+                            backgroundColor: clusterColor,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {/* C. RFM Characteristics (Single Line) */}
+                {/* C. RFM Characteristics */}
                 <div className="grid grid-cols-3 gap-3 py-3 border-y border-line text-[12.5px] tabular">
                   <div>
                     <span className="text-ink-muted block text-[11.5px]">
                       Recency
                     </span>
                     <span className="font-medium text-ink">
-                      {cl.center.recency} hari
+                      {formatDecimal(cl.center.recency, 0)} hari
                     </span>
                   </div>
                   <div>
@@ -459,19 +433,45 @@ export default function CustomerInsightsPage() {
                   </div>
                 </div>
 
-                {/* D. Strategic Recommendation */}
-                <div className="rounded-xl bg-canvas p-4 space-y-2">
-                  <div className="font-display text-[14px] font-bold text-ink">
-                    Rekomendasi dari backend
+                {/* D. Backend Aggregated Recommendations & Strategic Suggestions */}
+                <div className="rounded-xl bg-canvas p-4 space-y-3">
+                  <div>
+                    <div className="font-display text-[14px] font-bold text-ink">
+                      {details.objective}
+                    </div>
+                    <p className="text-[12.5px] text-ink-muted leading-relaxed mt-0.5">
+                      {details.rationale}
+                    </p>
                   </div>
-                  <p className="text-[12.5px] text-ink-muted leading-relaxed">
-                    Agregasi tindakan untuk {formatNumber(cl.count)} pelanggan pada segmen ini.
-                  </p>
-                  <ul className="text-[12.5px] text-ink space-y-1 list-disc pl-4 pt-0.5 leading-relaxed">
-                    {actions.length ? actions.map((actionText) => (
-                      <li key={actionText}>{actionText}</li>
-                    )) : <li>Belum ada rekomendasi untuk segmen ini.</li>}
-                  </ul>
+
+                  {backendRecs.length > 0 && (
+                    <div className="pt-2 border-t border-line/70 space-y-1">
+                      <div className="text-[11.5px] font-semibold text-cobalt">
+                        Rekomendasi Sistem (Backend)
+                      </div>
+                      <ul className="text-[12.5px] text-ink space-y-1 list-disc pl-4 leading-relaxed tabular">
+                        {backendRecs.map((item) => (
+                          <li key={item.action}>
+                            <strong className="font-medium">
+                              {formatNumber(item.customers)} pelanggan:
+                            </strong>{' '}
+                            {item.action}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-line/70 space-y-1">
+                    <div className="text-[11.5px] font-medium text-ink-muted">
+                      Saran Strategis Umum
+                    </div>
+                    <ul className="text-[12.5px] text-ink-muted space-y-1 list-disc pl-4 leading-relaxed">
+                      {details.actions.map((actionText) => (
+                        <li key={actionText}>{actionText}</li>
+                      ))}
+                    </ul>
+                  </div>
                 </div>
 
                 {/* E. Customer Action */}

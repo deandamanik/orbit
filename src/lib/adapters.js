@@ -156,6 +156,7 @@ function describeCenter(center, stats) {
 function toClusters(segments, customers, rfmStats) {
   return (segments.names || []).map((name, idx) => {
     const members = customers.filter((c) => c.domIdx === idx);
+    const summaryMatch = segments.summary?.segments?.find((item) => item.name === name);
     const [r, f, m] = segments.centers?.[idx] || [0, 0, 0];
     const center = { recency: round(r, 1), frequency: round(f, 2), monetary: round(m, 2) };
     const avgScore = members.length
@@ -164,7 +165,7 @@ function toClusters(segments, customers, rfmStats) {
     return {
       code: `C${idx + 1}`,
       segment: name,
-      count: members.length,
+      count: summaryMatch?.customers ?? members.length,
       center,
       avgScore: round(avgScore, 1),
       interpretation: describeCenter(center, rfmStats),
@@ -220,6 +221,14 @@ function toEvaluation(ev) {
       spearmanF: ev.spearman?.frequency,
       spearmanM: ev.spearman?.monetary,
       sensitivityShiftPct: shifts.length ? formatDecimal(Math.max(...shifts) * 100, 1) : '—',
+      sensitivity09Pct:
+        ev.fraction_changed_level?.['0.9'] != null
+          ? formatDecimal(ev.fraction_changed_level['0.9'] * 100, 1)
+          : null,
+      sensitivity11Pct:
+        ev.fraction_changed_level?.['1.1'] != null
+          ? formatDecimal(ev.fraction_changed_level['1.1'] * 100, 1)
+          : null,
       ruleCoveragePct: round((ev.rule_coverage ?? 0) * 100, 1),
       minScore: formatDecimal(ev.score_range?.[0], 1),
       maxScore: formatDecimal(ev.score_range?.[1], 1),
@@ -236,7 +245,7 @@ function toMfDomains(peaks, rfmStats) {
         f === 'recency'
           ? stats.max ?? high * 2
           : Math.min(stats.max ?? Infinity, Math.max(stats.p95 ?? 0, high * 1.5));
-      return [f, [0, Math.ceil(max)]];
+      return [f, [0, Math.max(1, Math.ceil(max))]];
     })
   );
 }
@@ -374,20 +383,23 @@ export function buildAnalysisRecord(summary, parts) {
 }
 
 export function toCustomerExplanation(data) {
-  const ex = data.explanation || {};
+  const ex = data?.explanation || {};
+  const isPending = data?.segment == null || data?.loyalty_score == null;
   return {
-    id: data.customer_id ?? null,
-    recency: Math.round(data.recency),
-    frequency: Math.round(data.frequency),
-    monetary: round(data.monetary, 2),
-    mu: (data.membership || []).map((u) => round(u, 4)),
-    domIdx: data.fcm_label,
-    segment: data.segment,
-    segmentDegree: round(data.segment_degree, 4),
-    score: round(data.loyalty_score, 1),
-    level: data.level,
-    rec: data.recommended_action,
-    dominantRule: data.dominant_rule,
+    id: data?.customer_id ?? null,
+    isPending,
+    note: data?.note || '',
+    recency: Math.round(data?.recency ?? 0),
+    frequency: Math.round(data?.frequency ?? 0),
+    monetary: round(data?.monetary, 2),
+    mu: (data?.membership || []).map((u) => round(u, 4)),
+    domIdx: data?.fcm_label ?? 0,
+    segment: data?.segment || '',
+    segmentDegree: round(data?.segment_degree, 4),
+    score: round(data?.loyalty_score, 1),
+    level: data?.level || '',
+    rec: data?.recommended_action || '',
+    dominantRule: data?.dominant_rule ?? null,
     inputMemberships: ex.input_memberships || {},
     activeRules: (ex.active_rules || []).map((r) => ({ ...r, activation: round(r.activation, 4) })),
     clusterMemberships: ex.cluster_memberships || {},

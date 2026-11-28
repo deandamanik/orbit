@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
@@ -19,18 +19,17 @@ import {
   Select,
 } from '../components/ui';
 import { useAnalysis } from '../context/useAnalysis';
-import { useAuth } from '../context/useAuth';
-import { downloadAnalysisExport, requestBackend } from '../lib/backendApi';
 import {
+  LEVEL_ORDER,
   LEVEL_STYLES,
   formatAnalysisTitle,
   formatDecimal,
   formatGBP,
   formatNumber,
   getClusterColor,
-} from '../data/mockAnalyses';
+} from '../lib/format';
 
-const PER_PAGE = 5;
+const PER_PAGE = 10;
 
 export default function CustomerAnalysisPage() {
   const navigate = useNavigate();
@@ -40,17 +39,10 @@ export default function CustomerAnalysisPage() {
     selectedCustomerId,
     setSelectedCustomerId,
     showToast,
+    exportAnalysis,
   } = useAnalysis();
-  const { session } = useAuth();
 
-  const [apiState, setApiState] = useState({
-    key: '',
-    loading: false,
-    data: null,
-    mfData: null,
-    error: '',
-  });
-  const [retryCount, setRetryCount] = useState(0);
+  const [exportingFormat, setExportingFormat] = useState('');
   const [scatterAxis, setScatterAxis] = useState('rm');
   const [searchId, setSearchId] = useState('');
   const [levelFilter, setLevelFilter] = useState('ALL');
@@ -59,109 +51,6 @@ export default function CustomerAnalysisPage() {
   const [page, setPage] = useState(1);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [prevAnalysisId, setPrevAnalysisId] = useState(activeAnalysis?.id);
-  const analysisId = activeAnalysis?.id;
-  const token = session?.accessToken;
-  const resourceKey = `${analysisId || ''}:${token || ''}:${retryCount}`;
-
-  useEffect(() => {
-    if (!analysisId) return undefined;
-
-    let cancelled = false;
-
-    const loadSegments = async () => {
-      try {
-        const data = await requestBackend(
-          `/analyses/${encodeURIComponent(analysisId)}/segments?limit=5000`,
-          { token }
-        );
-        const mfData =
-          data.status === 'completed'
-            ? await requestBackend(
-                `/analyses/${encodeURIComponent(analysisId)}/membership-functions`,
-                { token }
-              )
-            : null;
-        if (!cancelled) {
-          setApiState({ key: resourceKey, loading: false, data, mfData, error: '' });
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setApiState({
-            key: resourceKey,
-            loading: false,
-            data: null,
-            mfData: null,
-            error: error.message,
-          });
-        }
-      }
-    };
-
-    loadSegments();
-    return () => {
-      cancelled = true;
-    };
-  }, [analysisId, token, resourceKey, retryCount]);
-
-  const currentApiState =
-    apiState.key === resourceKey ? apiState : { loading: Boolean(analysisId) };
-  const analysisView = useMemo(() => {
-    if (currentApiState.data?.status !== 'completed') return null;
-
-    const data = currentApiState.data;
-    const customers = (data.items || []).map((item) => ({
-      id: String(item.customer_id),
-      recency: item.recency,
-      frequency: item.frequency,
-      monetary: item.monetary,
-      score: item.loyalty_score,
-      level: item.level,
-      mu: item.membership || [],
-      rec: item.recommended_action || '',
-    }));
-    const clusters = (data.names || []).map((segment, index) => {
-      const members = (data.items || []).filter(
-        (item) => item.segment === segment
-      );
-      const center = data.centers?.[index] || [0, 0, 0];
-      return {
-        code: segment,
-        segment,
-        count:
-          data.summary?.segments?.find((item) => item.name === segment)?.customers ||
-          0,
-        center: {
-          recency: center[0],
-          frequency: center[1],
-          monetary: center[2],
-        },
-        avgScore: members.length
-          ? members.reduce((sum, customer) => sum + customer.loyalty_score, 0) /
-            members.length
-          : null,
-      };
-    });
-
-    return {
-      ...activeAnalysis,
-      customerCount: data.total,
-      clusters,
-      customers,
-      loyaltyDist: (data.summary?.levels || []).map((item) => ({
-        level: item.name,
-        count: item.customers,
-        pct: item.pct,
-        range: '',
-      })),
-      evaluation: {
-        mamdani: {
-          minScore: data.metrics?.score_range?.[0],
-          maxScore: data.metrics?.score_range?.[1],
-        },
-      },
-      mfPeaks: currentApiState.mfData?.peaks,
-    };
-  }, [activeAnalysis, currentApiState.data, currentApiState.mfData]);
 
   if (activeAnalysis?.id !== prevAnalysisId) {
     setPrevAnalysisId(activeAnalysis?.id);
@@ -172,16 +61,20 @@ export default function CustomerAnalysisPage() {
   }
 
   const isModelReady =
-    currentApiState.data?.status === 'completed' &&
-    Array.isArray(analysisView?.clusters) &&
-    analysisView.clusters.length > 0;
+    activeAnalysis &&
+    activeAnalysis.modelStatus === 'completed' &&
+    Array.isArray(activeAnalysis.clusters) &&
+    activeAnalysis.clusters.length > 0 &&
+    Array.isArray(activeAnalysis.loyaltyDist) &&
+    activeAnalysis.loyaltyDist.length > 0;
 
   const queryCluster = searchParams.get('cluster');
-  const clusterFilter =
-    queryCluster &&
-    analysisView?.clusters?.some((cl) => cl.code === queryCluster)
-      ? queryCluster
-      : 'ALL';
+  const matchedCluster = queryCluster
+    ? activeAnalysis?.clusters?.find(
+        (cl) => cl.code === queryCluster || cl.segment === queryCluster
+      )
+    : null;
+  const clusterFilter = matchedCluster ? matchedCluster.code : 'ALL';
 
   const handleClusterFilterChange = (nextCluster) => {
     const nextParams = new URLSearchParams(searchParams);
@@ -196,31 +89,35 @@ export default function CustomerAnalysisPage() {
 
   const enrichedCustomers = useMemo(() => {
     if (!isModelReady) return [];
-    const clusters = analysisView.clusters;
-    return (analysisView.customers || []).map((c) => {
-      const domIdx = c.mu.indexOf(Math.max(...c.mu));
+    const clusters = activeAnalysis.clusters;
+    // Segmen, tingkat loyalitas, dan derajat keanggotaan diambil langsung dari backend melalui adapter.
+    return (activeAnalysis.customers || []).map((c) => {
+      const domIdx = Number.isInteger(c.domIdx)
+        ? c.domIdx
+        : c.mu?.length
+        ? c.mu.indexOf(Math.max(...c.mu))
+        : 0;
       const cl = clusters[domIdx] || clusters[0];
       return {
         ...c,
         domIdx,
         clusterCode: cl.code,
-        segment: cl.segment,
-        level: c.level,
-        maxMu: Math.max(...c.mu),
+        segment: c.segment || cl.segment,
+        maxMu: c.segmentDegree ?? (c.mu?.length ? Math.max(...c.mu) : 0),
       };
     });
-  }, [analysisView, isModelReady]);
+  }, [activeAnalysis, isModelReady]);
 
   const filteredCustomers = useMemo(() => {
     const q = searchId.trim().toLowerCase();
     const list = enrichedCustomers.filter((c) => {
-      if (q && !c.id.toLowerCase().includes(q)) return false;
+      if (q && !String(c.id).toLowerCase().includes(q)) return false;
       if (clusterFilter !== 'ALL' && c.clusterCode !== clusterFilter) return false;
       if (levelFilter !== 'ALL' && c.level !== levelFilter) return false;
       return true;
     });
     const mult = sortDir === 'asc' ? 1 : -1;
-    return [...list].sort((a, b) => (a[sortKey] - b[sortKey]) * mult);
+    return [...list].sort((a, b) => ((a[sortKey] ?? 0) - (b[sortKey] ?? 0)) * mult);
   }, [enrichedCustomers, searchId, clusterFilter, levelFilter, sortKey, sortDir]);
 
   if (!activeAnalysis) {
@@ -247,44 +144,29 @@ export default function CustomerAnalysisPage() {
     );
   }
 
-  if (currentApiState.loading) {
-    return (
-      <div className="space-y-6 page-animate">
-        <PageHeader
-          title="Customer Segmentation"
-          description={`Memuat hasil segmentasi untuk ${formatAnalysisTitle(activeAnalysis)} dari backend.`}
-        />
-        <Card padding="p-8 text-center text-[13px] text-ink-muted">
-          Mengambil data pelanggan dari API...
-        </Card>
-      </div>
-    );
-  }
-
-  if (currentApiState.error) {
+  if (activeAnalysis.modelStatus === 'running') {
     return (
       <div className="space-y-6 page-animate">
         <PageHeader
           title="Customer Segmentation"
           description={`Hasil segmentasi untuk ${formatAnalysisTitle(activeAnalysis)}.`}
         />
-        <Card padding="p-6" className="space-y-3">
-          <div role="alert" className="text-[13px] text-red-700">
-            Gagal mengambil segmentasi dari backend: {currentApiState.error}
+        <Card padding="p-8 text-center space-y-3 max-w-xl mx-auto">
+          <div className="text-[15px] font-semibold text-ink">
+            Model sedang diproses...
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setRetryCount((count) => count + 1)}
-          >
-            Coba lagi
-          </Button>
+          <div className="h-2 max-w-md mx-auto rounded-full bg-canvas overflow-hidden">
+            <div className="h-full bg-cobalt w-3/4 animate-pulse rounded-full" />
+          </div>
+          <p className="text-[13px] text-ink-muted">
+            Hasil segmentasi pelanggan akan tampil otomatis setelah pemodelan selesai.
+          </p>
         </Card>
       </div>
     );
   }
 
-  if (currentApiState.data?.status === 'not_run') {
+  if (activeAnalysis.modelStatus === 'failed') {
     return (
       <div className="space-y-6 page-animate">
         <PageHeader
@@ -293,8 +175,11 @@ export default function CustomerAnalysisPage() {
         />
         <EmptyState
           icon={ScatterChart}
-          title="Hasil Model Belum Tersedia"
-          description="Backend menyatakan model fuzzy untuk analisis ini belum dijalankan."
+          title="Pemodelan Gagal Diselesaikan"
+          description={
+            activeAnalysis.modelError ||
+            `Pemodelan pada ${formatAnalysisTitle(activeAnalysis)} gagal diselesaikan. Periksa pengaturan di Fuzzy Model.`
+          }
           primaryAction={{
             label: 'Buka Fuzzy Model',
             onClick: () => navigate('/analysis/model'),
@@ -324,20 +209,22 @@ export default function CustomerAnalysisPage() {
     );
   }
 
-  const total = analysisView.customerCount;
+  const total =
+    activeAnalysis.customerCount ||
+    activeAnalysis.clusters.reduce((acc, item) => acc + item.count, 0);
   const avgScore = formatDecimal(
-    analysisView.customers.reduce((sum, customer) => sum + customer.score, 0) /
-      (analysisView.customers.length || 1),
+    activeAnalysis.clusters.reduce((acc, c) => acc + (c.avgScore ?? 0) * c.count, 0) /
+      (total || 1),
     1
   );
-  const dominantCluster = [...analysisView.clusters].sort(
+  const dominantCluster = [...activeAnalysis.clusters].sort(
     (a, b) => b.count - a.count
   )[0];
-  const dominantClusterIdx = analysisView.clusters.findIndex(
+  const dominantClusterIdx = activeAnalysis.clusters.findIndex(
     (c) => c.code === dominantCluster.code
   );
-  const highLoyaltyCount = analysisView.loyaltyDist
-    .filter((item) => ['Tinggi', 'Sangat Tinggi'].includes(item.level))
+  const highLoyaltyCount = activeAnalysis.loyaltyDist
+    .filter((item) => item.level === 'Sangat Tinggi' || item.level === 'Tinggi')
     .reduce((acc, item) => acc + item.count, 0);
   const highLoyaltyPct = Math.round((highLoyaltyCount / (total || 1)) * 100);
 
@@ -363,12 +250,19 @@ export default function CustomerAnalysisPage() {
     setDrawerOpen(true);
   };
 
+  // GET /analyses/{id}/export?format=csv|xlsx|pdf (terautentikasi, seluruh pelanggan)
   const handleExport = async (format) => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
     try {
-      await downloadAnalysisExport(analysisId, format, token);
-      showToast(`Ekspor ${format.toUpperCase()} berhasil diunduh.`);
-    } catch (error) {
-      showToast(`Gagal mengekspor ${format.toUpperCase()}: ${error.message}`);
+      const filename = await exportAnalysis(activeAnalysis.id, format);
+      showToast(
+        `File ${filename} berhasil diunduh (${formatNumber(total)} pelanggan).`
+      );
+    } catch (err) {
+      showToast(err.message || `Ekspor ${format.toUpperCase()} gagal.`);
+    } finally {
+      setExportingFormat('');
     }
   };
 
@@ -382,7 +276,7 @@ export default function CustomerAnalysisPage() {
             <strong className="text-ink font-semibold">
               {formatAnalysisTitle(activeAnalysis)}
             </strong>{' '}
-            ({analysisView.clusters.length} segmen).
+            ({activeAnalysis.clusters.length} segmen).
           </>
         }
         actions={
@@ -403,6 +297,8 @@ export default function CustomerAnalysisPage() {
               pill
               size="md"
               icon={Download}
+              loading={exportingFormat === 'csv'}
+              disabled={Boolean(exportingFormat)}
               onClick={() => handleExport('csv')}
               className="text-[13px] px-4 py-2 h-auto"
             >
@@ -412,6 +308,8 @@ export default function CustomerAnalysisPage() {
               variant="outline"
               pill
               size="md"
+              loading={exportingFormat === 'xlsx'}
+              disabled={Boolean(exportingFormat)}
               onClick={() => handleExport('xlsx')}
               className="text-[13px] px-4 py-2 h-auto"
             >
@@ -421,6 +319,8 @@ export default function CustomerAnalysisPage() {
               variant="outline"
               pill
               size="md"
+              loading={exportingFormat === 'pdf'}
+              disabled={Boolean(exportingFormat)}
               onClick={() => handleExport('pdf')}
               className="text-[13px] px-4 py-2 h-auto"
             >
@@ -446,13 +346,13 @@ export default function CustomerAnalysisPage() {
             {formatNumber(total)}
           </div>
           <div className="text-[12px] text-ink-muted mt-2">
-            {analysisView.clusters.length} segmen pelanggan aktif
+            {activeAnalysis.clusters.length} segmen pelanggan aktif
           </div>
         </Card>
 
         <Card padding="p-5 flex flex-col justify-between min-h-[136px]">
           <span className="text-[13px] font-medium text-ink">
-            Rata-rata Skor Sampel
+            Rata-rata Loyalitas
           </span>
           <div className="flex items-baseline gap-1.5 mt-3">
             <span className="font-kpi text-[34px] text-ink leading-none">
@@ -461,9 +361,8 @@ export default function CustomerAnalysisPage() {
             <span className="text-[13px] text-ink-muted">/100</span>
           </div>
           <div className="text-[12px] text-ink-muted mt-2">
-            Rentang {analysisView.evaluation?.mamdani?.minScore ?? '—'} –{' '}
-            {analysisView.evaluation?.mamdani?.maxScore ?? '—'} ·{' '}
-            {formatNumber(analysisView.customers.length)} baris API
+            Rentang {activeAnalysis.evaluation?.mamdani?.minScore ?? '—'} –{' '}
+            {activeAnalysis.evaluation?.mamdani?.maxScore ?? '—'}
           </div>
         </Card>
 
@@ -522,7 +421,8 @@ export default function CustomerAnalysisPage() {
                 Scatter Plot Cluster FCM
               </h2>
               <p className="text-[12.5px] text-ink-muted mt-0.5">
-                Memuat {analysisView.customers.length} dari {formatNumber(total)} pelanggan; pencarian dan filter menggunakan baris yang dimuat. Pusat cluster FCM ditampilkan sebagai belah ketupat hitam.
+                {formatNumber(activeAnalysis.scatterSample?.length || 0)} sampel pelanggan terstratifikasi (maks. 70 per segmen
+                {activeAnalysis.rfmStats?.monetary?.p95 != null ? ', Monetary ≤ p95' : ''}) &amp; pusat cluster FCM (belah ketupat hitam).
               </p>
             </div>
             <SegmentedControl
@@ -539,8 +439,8 @@ export default function CustomerAnalysisPage() {
           </div>
 
           <ClusterScatterPlot
-            clusters={analysisView.clusters}
-            customers={analysisView.customers}
+            clusters={activeAnalysis.clusters}
+            customers={activeAnalysis.scatterSample || []}
             axisMode={scatterAxis}
             onSelectCustomer={handleOpenCustomer}
           />
@@ -558,7 +458,7 @@ export default function CustomerAnalysisPage() {
               Total {formatNumber(total)} pelanggan
             </p>
             <div className="mt-3 h-3 w-full rounded-full overflow-hidden flex gap-0.5 bg-canvas">
-              {analysisView.clusters.map((cl, idx) => (
+              {activeAnalysis.clusters.map((cl, idx) => (
                 <div
                   key={cl.code}
                   style={{
@@ -569,7 +469,7 @@ export default function CustomerAnalysisPage() {
               ))}
             </div>
             <div className="mt-3.5 space-y-2 text-[13px] tabular">
-              {analysisView.clusters.map((cl, idx) => (
+              {activeAnalysis.clusters.map((cl, idx) => (
                 <div key={cl.code} className="flex items-center justify-between">
                   <span className="flex items-center gap-2 text-ink">
                     <span
@@ -598,7 +498,7 @@ export default function CustomerAnalysisPage() {
               <span className="text-[11px] text-ink-muted tabular">0–100</span>
             </div>
             <div className="space-y-2 text-[12px] tabular">
-              {analysisView.loyaltyDist.map((ld) => {
+              {activeAnalysis.loyaltyDist.map((ld) => {
                 const pct = (ld.count / (total || 1)) * 100;
                 const style = LEVEL_STYLES[ld.level] || LEVEL_STYLES.Sedang;
                 return (
@@ -670,12 +570,12 @@ export default function CustomerAnalysisPage() {
                   Pusat Monetary
                 </th>
                 <th scope="col" className="py-2.5 px-5 font-medium text-right">
-                  Rata-rata Skor Sampel
+                  Rata-rata Skor
                 </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {analysisView.clusters.map((cl, idx) => (
+              {activeAnalysis.clusters.map((cl, idx) => (
                 <tr key={cl.code}>
                   <td className="py-3 px-5 font-medium text-ink">
                     <span
@@ -683,16 +583,16 @@ export default function CustomerAnalysisPage() {
                       style={{ backgroundColor: getClusterColor(idx) }}
                       aria-hidden="true"
                     />
-                    {cl.segment}
+                    {cl.segment} ({cl.code})
                   </td>
                   <td className="py-3 px-4 text-right">
                     {formatNumber(cl.count)}
                   </td>
                   <td className="py-3 px-4 text-right">
-                    {cl.center.recency} hari
+                    {formatDecimal(cl.center.recency, 1)} hari
                   </td>
                   <td className="py-3 px-4 text-right">
-                    {cl.center.frequency} invoice
+                    {formatDecimal(cl.center.frequency, 2)} invoice
                   </td>
                   <td className="py-3 px-4 text-right">
                     {formatGBP(cl.center.monetary)}
@@ -707,7 +607,7 @@ export default function CustomerAnalysisPage() {
         </div>
       </Card>
 
-      {/* Customer Sample Table */}
+      {/* Customer Full Table */}
       <Card
         padding="p-0"
         header={
@@ -749,7 +649,7 @@ export default function CustomerAnalysisPage() {
                 aria-label="Filter segmen"
                 options={[
                   { value: 'ALL', label: 'Semua Segmen' },
-                  ...analysisView.clusters.map((cl) => ({
+                  ...activeAnalysis.clusters.map((cl) => ({
                     value: cl.code,
                     label: cl.segment,
                   })),
@@ -768,13 +668,7 @@ export default function CustomerAnalysisPage() {
                 aria-label="Filter level loyalitas"
                 options={[
                   { value: 'ALL', label: 'Semua Level Loyalitas' },
-                  ...[
-                    'Sangat Tinggi',
-                    'Tinggi',
-                    'Sedang',
-                    'Rendah',
-                    'Sangat Rendah',
-                  ].map((lvl) => ({ value: lvl, label: lvl })),
+                  ...LEVEL_ORDER.map((lvl) => ({ value: lvl, label: lvl })),
                 ]}
               />
             </div>
@@ -783,7 +677,7 @@ export default function CustomerAnalysisPage() {
         footer={
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-muted">
             <span className="tabular">
-              Menampilkan {pageRows.length} dari {filteredCustomers.length} sampel pelanggan (total {formatNumber(total)})
+              Halaman {currentPage} dari {totalPages} · {formatNumber(filteredCustomers.length)} pelanggan cocok (total {formatNumber(total)})
             </span>
             <div className="flex items-center gap-1.5">
               <button
@@ -867,7 +761,7 @@ export default function CustomerAnalysisPage() {
                     colSpan={7}
                     className="py-8 px-4 text-center text-ink-muted"
                   >
-                    Tidak ada pelanggan sampel yang cocok dengan filter.
+                    Tidak ada pelanggan yang cocok dengan filter.
                   </td>
                 </tr>
               ) : (
@@ -911,17 +805,17 @@ export default function CustomerAnalysisPage() {
                         </div>
                       </td>
                       <td className="py-3 px-4 text-ink-muted whitespace-nowrap">
-                        {c.recency} hari
+                        {formatNumber(c.recency)} hari
                       </td>
                       <td className="py-3 px-4 text-ink-muted whitespace-nowrap">
-                        {c.frequency} invoice
+                        {formatNumber(c.frequency)} invoice
                       </td>
                       <td className="py-3 px-4 text-ink whitespace-nowrap">
                         {formatGBP(c.monetary)}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <span className="font-semibold text-ink mr-2">
-                          {c.score}
+                          {formatDecimal(c.score, 1)}
                         </span>
                         <Badge variant={style.badgeVariant} size="sm">
                           {c.level}
@@ -939,7 +833,7 @@ export default function CustomerAnalysisPage() {
       {/* Slide-Over Quick Detail Drawer */}
       <CustomerDetailDrawer
         open={drawerOpen}
-        analysis={analysisView}
+        analysis={activeAnalysis}
         customerId={selectedCustomerId}
         onClose={() => setDrawerOpen(false)}
         onOpenFullPage={() => {
