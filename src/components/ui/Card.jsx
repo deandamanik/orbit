@@ -1,24 +1,38 @@
 export default function Card({
   children,
+  variant = 'default',
+  interactive = false,
   className = '',
-  padding = 'p-6',
+  padding = 'p-5',
   header,
   footer,
   ...props
 }) {
+  const variantStyles =
+    variant === 'featured'
+      ? 'bento-featured'
+      : variant === 'subtle'
+      ? 'bg-canvas border border-line rounded-2xl'
+      : interactive
+      ? 'bento-card-interactive'
+      : 'bento-card';
+
+  const dividerClass =
+    variant === 'featured' ? 'border-white/15' : 'border-line';
+
   return (
     <div
-      className={`bg-surface-card border border-border-subtle rounded-2xl shadow-card overflow-hidden transition-shadow duration-200 ${className}`}
+      className={`${variantStyles} overflow-hidden ${className}`}
       {...props}
     >
       {header && (
-        <div className="px-6 py-4 border-b border-border-subtle bg-slate-50/50">
+        <div className={`px-5 py-4 border-b ${dividerClass}`}>
           {header}
         </div>
       )}
       <div className={padding}>{children}</div>
       {footer && (
-        <div className="px-6 py-3 border-t border-border-subtle bg-slate-50/50">
+        <div className={`px-5 py-3.5 border-t ${dividerClass}`}>
           {footer}
         </div>
       )}

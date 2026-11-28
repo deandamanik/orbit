@@ -1,503 +1,774 @@
-import { useState } from 'react';
-import { useSearchParams, Link } from 'react-router-dom';
+import { useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Users,
-  CreditCard,
-  RefreshCw,
-  Layers,
+  ArrowUpRight,
   Download,
-  ChevronDown,
-  ArrowRight,
-  Sparkles,
+  Info,
+  ScatterChart,
+  Search,
 } from 'lucide-react';
-import Button from '../components/ui/Button';
+import CustomerDetailDrawer from '../components/analysis/CustomerDetailDrawer';
+import { ClusterScatterPlot } from '../components/charts/OrbitCharts';
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  PageHeader,
+  SegmentedControl,
+  Select,
+} from '../components/ui';
+import { useAnalysis } from '../context/useAnalysis';
+import {
+  LEVEL_STYLES,
+  exportSampleCsv,
+  formatAnalysisTitle,
+  formatDecimal,
+  formatGBP,
+  formatNumber,
+  getClusterColor,
+  scoreToLevel,
+} from '../data/mockAnalyses';
 
-const SEGMENTS_DATA = [
-  {
-    name: 'Bernilai Tinggi',
-    color: '#2563eb',
-    shape: 'circle',
-    count: '4,493',
-    pct: '36%',
-    recency: '8 hari',
-    freq: '12.4',
-    orderVal: '$186.40',
-  },
-  {
-    name: 'Setia',
-    color: '#0891b2',
-    shape: 'square',
-    count: '3,494',
-    pct: '28%',
-    recency: '18 hari',
-    freq: '8.7',
-    orderVal: '$94.20',
-  },
-  {
-    name: 'Potensial',
-    color: '#6366f1',
-    shape: 'diamond',
-    count: '2,746',
-    pct: '22%',
-    recency: '31 hari',
-    freq: '4.2',
-    orderVal: '$61.80',
-  },
-  {
-    name: 'Berisiko',
-    color: '#0d9488',
-    shape: 'triangle',
-    count: '1,747',
-    pct: '14%',
-    recency: '78 hari',
-    freq: '2.8',
-    orderVal: '$72.10',
-  },
-];
-
-// Scatter plot simulated data points
-const SCATTER_POINTS = [
-  // Bernilai Tinggi (High freq, high value)
-  { id: '17850', x: 380, y: 55, seg: 'Bernilai Tinggi', color: '#2563eb', shape: 'circle' },
-  { id: '13047', x: 420, y: 70, seg: 'Bernilai Tinggi', color: '#2563eb', shape: 'circle' },
-  { id: '12583', x: 450, y: 45, seg: 'Bernilai Tinggi', color: '#2563eb', shape: 'circle' },
-  { id: '14646', x: 480, y: 35, seg: 'Bernilai Tinggi', color: '#2563eb', shape: 'circle' },
-  { id: '15311', x: 395, y: 85, seg: 'Bernilai Tinggi', color: '#2563eb', shape: 'circle' },
-  { id: '18102', x: 440, y: 60, seg: 'Bernilai Tinggi', color: '#2563eb', shape: 'circle' },
-  { id: '17450', x: 470, y: 50, seg: 'Bernilai Tinggi', color: '#2563eb', shape: 'circle' },
-
-  // Setia (Mid-high freq, moderate value)
-  { id: '14911', x: 320, y: 120, seg: 'Setia', color: '#0891b2', shape: 'square' },
-  { id: '13798', x: 340, y: 135, seg: 'Setia', color: '#0891b2', shape: 'square' },
-  { id: '16029', x: 360, y: 110, seg: 'Setia', color: '#0891b2', shape: 'square' },
-  { id: '14096', x: 310, y: 145, seg: 'Setia', color: '#0891b2', shape: 'square' },
-  { id: '17511', x: 290, y: 130, seg: 'Setia', color: '#0891b2', shape: 'square' },
-  { id: '15061', x: 330, y: 115, seg: 'Setia', color: '#0891b2', shape: 'square' },
-
-  // Potensial (Mid-low freq, high potential basket)
-  { id: '14156', x: 190, y: 110, seg: 'Potensial', color: '#6366f1', shape: 'diamond' },
-  { id: '16684', x: 220, y: 130, seg: 'Potensial', color: '#6366f1', shape: 'diamond' },
-  { id: '14298', x: 240, y: 95, seg: 'Potensial', color: '#6366f1', shape: 'diamond' },
-  { id: '15159', x: 210, y: 145, seg: 'Potensial', color: '#6366f1', shape: 'diamond' },
-  { id: '16210', x: 175, y: 125, seg: 'Potensial', color: '#6366f1', shape: 'diamond' },
-
-  // Berisiko (Low freq, low value, high recency)
-  { id: '17841', x: 90, y: 185, seg: 'Berisiko', color: '#0d9488', shape: 'triangle' },
-  { id: '12748', x: 110, y: 195, seg: 'Berisiko', color: '#0d9488', shape: 'triangle' },
-  { id: '14088', x: 130, y: 175, seg: 'Berisiko', color: '#0d9488', shape: 'triangle' },
-  { id: '15769', x: 80, y: 190, seg: 'Berisiko', color: '#0d9488', shape: 'triangle' },
-  { id: '16033', x: 120, y: 180, seg: 'Berisiko', color: '#0d9488', shape: 'triangle' },
-];
+const PER_PAGE = 5;
 
 export default function CustomerAnalysisPage() {
-  const [searchParams] = useSearchParams();
-  const datasetName = searchParams.get('dataset') || 'retail_customers_q2.csv';
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    activeAnalysis,
+    selectedCustomerId,
+    setSelectedCustomerId,
+    showToast,
+  } = useAnalysis();
 
-  const [scatterMode, setScatterMode] = useState('Frekuensi vs. Nilai');
-  const [isScatterModeOpen, setIsScatterModeOpen] = useState(false);
-  const [hoveredPoint, setHoveredPoint] = useState(null);
+  const [scatterAxis, setScatterAxis] = useState('rm');
+  const [searchId, setSearchId] = useState('');
+  const [levelFilter, setLevelFilter] = useState('ALL');
+  const [sortKey, setSortKey] = useState('score');
+  const [sortDir, setSortDir] = useState('desc');
+  const [page, setPage] = useState(1);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [prevAnalysisId, setPrevAnalysisId] = useState(activeAnalysis?.id);
+
+  if (activeAnalysis?.id !== prevAnalysisId) {
+    setPrevAnalysisId(activeAnalysis?.id);
+    setSearchId('');
+    setLevelFilter('ALL');
+    setPage(1);
+    setDrawerOpen(false);
+  }
+
+  const isModelReady =
+    activeAnalysis &&
+    activeAnalysis.modelStatus === 'completed' &&
+    Array.isArray(activeAnalysis.clusters) &&
+    activeAnalysis.clusters.length > 0 &&
+    Array.isArray(activeAnalysis.loyaltyDist) &&
+    activeAnalysis.loyaltyDist.length > 0;
+
+  const queryCluster = searchParams.get('cluster');
+  const clusterFilter =
+    queryCluster &&
+    activeAnalysis?.clusters?.some((cl) => cl.code === queryCluster)
+      ? queryCluster
+      : 'ALL';
+
+  const handleClusterFilterChange = (nextCluster) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (nextCluster === 'ALL') {
+      nextParams.delete('cluster');
+    } else {
+      nextParams.set('cluster', nextCluster);
+    }
+    setSearchParams(nextParams, { replace: true });
+    setPage(1);
+  };
+
+  const enrichedCustomers = useMemo(() => {
+    if (!isModelReady) return [];
+    const clusters = activeAnalysis.clusters;
+    return (activeAnalysis.customers || []).map((c) => {
+      const domIdx = c.mu.indexOf(Math.max(...c.mu));
+      const cl = clusters[domIdx] || clusters[0];
+      const level = scoreToLevel(c.score);
+      return {
+        ...c,
+        domIdx,
+        clusterCode: cl.code,
+        segment: cl.segment,
+        level,
+        maxMu: Math.max(...c.mu),
+      };
+    });
+  }, [activeAnalysis, isModelReady]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = searchId.trim().toLowerCase();
+    const list = enrichedCustomers.filter((c) => {
+      if (q && !c.id.toLowerCase().includes(q)) return false;
+      if (clusterFilter !== 'ALL' && c.clusterCode !== clusterFilter) return false;
+      if (levelFilter !== 'ALL' && c.level !== levelFilter) return false;
+      return true;
+    });
+    const mult = sortDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => (a[sortKey] - b[sortKey]) * mult);
+  }, [enrichedCustomers, searchId, clusterFilter, levelFilter, sortKey, sortDir]);
+
+  if (!activeAnalysis) {
+    return (
+      <div className="space-y-6 page-animate">
+        <PageHeader
+          title="Customer Segmentation"
+          description="Segmentasi pelanggan dan tingkat loyalitas."
+        />
+        <EmptyState
+          icon={ScatterChart}
+          title="Membutuhkan Dataset Aktif"
+          description="Unggah dataset baru atau pilih analisis dari riwayat untuk melihat hasil segmentasi pelanggan."
+          primaryAction={{
+            label: 'Upload Dataset',
+            onClick: () => navigate('/upload'),
+          }}
+          secondaryAction={{
+            label: 'Buka Riwayat Analisis',
+            onClick: () => navigate('/history'),
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (!isModelReady) {
+    return (
+      <div className="space-y-6 page-animate">
+        <PageHeader
+          title="Customer Segmentation"
+          description={`Hasil segmentasi untuk ${formatAnalysisTitle(activeAnalysis)}.`}
+        />
+        <EmptyState
+          icon={ScatterChart}
+          title="Hasil Model Belum Tersedia"
+          description={`Analisis ${formatAnalysisTitle(activeAnalysis)} belum menyelesaikan pemodelan. Jalankan model terlebih dahulu pada halaman Fuzzy Model.`}
+          primaryAction={{
+            label: 'Buka Fuzzy Model',
+            onClick: () => navigate('/analysis/model'),
+          }}
+        />
+      </div>
+    );
+  }
+
+  const total = activeAnalysis.customerCount;
+  const avgScore = formatDecimal(
+    activeAnalysis.clusters.reduce((acc, c) => acc + c.avgScore * c.count, 0) /
+      (total || 1),
+    1
+  );
+  const dominantCluster = [...activeAnalysis.clusters].sort(
+    (a, b) => b.count - a.count
+  )[0];
+  const dominantClusterIdx = activeAnalysis.clusters.findIndex(
+    (c) => c.code === dominantCluster.code
+  );
+  const highLoyaltyCount = activeAnalysis.loyaltyDist
+    .slice(0, 2)
+    .reduce((acc, item) => acc + item.count, 0);
+  const highLoyaltyPct = Math.round((highLoyaltyCount / (total || 1)) * 100);
+
+  const totalPages = Math.max(1, Math.ceil(filteredCustomers.length / PER_PAGE));
+  const currentPage = Math.min(page, totalPages);
+  const pageRows = filteredCustomers.slice(
+    (currentPage - 1) * PER_PAGE,
+    currentPage * PER_PAGE
+  );
+
+  const toggleSort = (key) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir('desc');
+    }
+    setPage(1);
+  };
+
+  const handleOpenCustomer = (cid) => {
+    setSelectedCustomerId(cid);
+    setDrawerOpen(true);
+  };
 
   const handleExportCsv = () => {
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      'Segmen,Pelanggan,Proporsi,Rata-rata Recency,Rata-rata Frequency,Rata-rata Nilai Pesanan\n' +
-      SEGMENTS_DATA.map(
-        (s) => `"${s.name}",${s.count.replace(',', '')},${s.pct},"${s.recency}",${s.freq},"${s.orderVal}"`
-      ).join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `segmentasi_pelanggan_${datasetName.replace('.csv', '')}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const count = exportSampleCsv(activeAnalysis);
+    if (count > 0) {
+      showToast(
+        `Mengunduh CSV sampel (${count} baris). Ekspor penuh belum tersedia.`
+      );
+    } else {
+      showToast('Ekspor CSV belum tersedia.');
+    }
   };
 
   return (
-    <div className="w-full max-w-5xl mx-auto space-y-6">
-      {/* ── Top Header (Figma 54:7336) ── */}
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-        <div>
-          {/* Active Dataset Tag (Figma 54:7338) */}
-          <p className="text-[10px] font-bold tracking-[0.6px] text-brand-700 uppercase mb-1">
-            {datasetName}
-          </p>
-          <h1 className="text-[26px] font-bold text-slate-900 tracking-tight leading-tight">
-            Analisis Pelanggan
-          </h1>
-          <p className="text-sm text-slate-500 mt-1 max-w-2xl">
-            12.480 pelanggan · Analisis selesai 30 Juni 2025
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2.5 shrink-0">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExportCsv}
-            icon={Download}
-          >
-            Export
-          </Button>
-
-          <Link to="/analysis/insights">
-            <Button variant="primary" size="sm" icon={ArrowRight} iconPosition="right">
-              Lanjut ke Insight
+    <div className="space-y-6 page-animate">
+      <PageHeader
+        title="Customer Segmentation"
+        description={
+          <>
+            Segmentasi pelanggan dan skor loyalitas untuk{' '}
+            <strong className="text-ink font-semibold">
+              {formatAnalysisTitle(activeAnalysis)}
+            </strong>{' '}
+            ({activeAnalysis.clusters.length} segmen).
+          </>
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              pill
+              size="md"
+              icon={ArrowUpRight}
+              iconPosition="right"
+              onClick={() => navigate('/analysis/insights')}
+              className="text-[13px] px-4 py-2 h-auto"
+            >
+              Buka Insights
             </Button>
-          </Link>
-        </div>
+            <Button
+              variant="outline"
+              pill
+              size="md"
+              icon={Download}
+              onClick={handleExportCsv}
+              className="text-[13px] px-4 py-2 h-auto"
+            >
+              Export CSV
+            </Button>
+          </div>
+        }
+      />
+
+      {/* Bento KPI Row: Clean 4-Card Analytical Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 tabular">
+        <Card padding="p-5 flex flex-col justify-between min-h-[136px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[13px] font-medium text-ink">
+              Total Pelanggan
+            </span>
+            <span
+              className="w-2.5 h-2.5 rounded-full bg-cobalt shrink-0"
+              aria-hidden="true"
+            />
+          </div>
+          <div className="font-kpi text-[36px] text-cobalt leading-none mt-3">
+            {formatNumber(total)}
+          </div>
+          <div className="text-[12px] text-ink-muted mt-2">
+            {activeAnalysis.clusters.length} segmen pelanggan aktif
+          </div>
+        </Card>
+
+        <Card padding="p-5 flex flex-col justify-between min-h-[136px]">
+          <span className="text-[13px] font-medium text-ink">
+            Rata-rata Loyalitas
+          </span>
+          <div className="flex items-baseline gap-1.5 mt-3">
+            <span className="font-kpi text-[34px] text-ink leading-none">
+              {avgScore}
+            </span>
+            <span className="text-[13px] text-ink-muted">/100</span>
+          </div>
+          <div className="text-[12px] text-ink-muted mt-2">
+            Rentang {activeAnalysis.evaluation?.mamdani?.minScore ?? '—'} –{' '}
+            {activeAnalysis.evaluation?.mamdani?.maxScore ?? '—'}
+          </div>
+        </Card>
+
+        <Card padding="p-5 flex flex-col justify-between min-h-[136px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[13px] font-medium text-ink">
+              Segmen Terbesar
+            </span>
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{
+                backgroundColor: getClusterColor(
+                  dominantClusterIdx >= 0 ? dominantClusterIdx : 0
+                ),
+              }}
+              aria-hidden="true"
+            />
+          </div>
+          <div className="font-kpi text-[24px] text-ink leading-tight mt-3">
+            {dominantCluster.segment}
+          </div>
+          <div className="text-[12px] text-ink-muted mt-2">
+            {formatNumber(dominantCluster.count)} pelanggan (
+            {formatDecimal((dominantCluster.count / (total || 1)) * 100, 1)}%)
+          </div>
+        </Card>
+
+        <Card padding="p-5 flex flex-col justify-between min-h-[136px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[13px] font-medium text-ink">
+              Loyalitas Tinggi &amp; Sangat Tinggi
+            </span>
+            <span
+              className="w-2.5 h-2.5 rounded-full bg-tangerine shrink-0"
+              aria-hidden="true"
+            />
+          </div>
+          <div className="font-kpi text-[34px] text-ink leading-none mt-3">
+            {highLoyaltyPct}%
+          </div>
+          <div className="text-[12px] text-ink-muted mt-2">
+            {formatNumber(highLoyaltyCount)} pelanggan (skor ≥ 60)
+          </div>
+        </Card>
       </div>
 
-      {/* ── 4 Metric KPI Cards (Figma 54:7357) ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* KPI 1: Total Pelanggan */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <div className="w-8 h-8 rounded-lg bg-blue-50 text-brand-600 flex items-center justify-center mb-3">
-            <Users className="w-4 h-4 stroke-[2]" />
+      {/* 8/4 Analytical Row: Scatter Plot + Composition & Loyalty Distribution */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <Card
+          padding="p-5 flex flex-col justify-between h-full"
+          className="xl:col-span-8"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+            <div>
+              <h2 className="font-display text-[17px] font-bold text-ink">
+                Scatter Plot Cluster FCM
+              </h2>
+              <p className="text-[12.5px] text-ink-muted mt-0.5">
+                {activeAnalysis.customers?.length || 0} sampel pelanggan &amp; pusat cluster FCM (belah ketupat hitam) pada nilai aktual.
+              </p>
+            </div>
+            <SegmentedControl
+              shape="pill"
+              size="sm"
+              ariaLabel="Pilih sumbu scatter plot"
+              value={scatterAxis}
+              onChange={setScatterAxis}
+              options={[
+                { value: 'rm', label: 'Recency vs Monetary' },
+                { value: 'fm', label: 'Frequency vs Monetary' },
+              ]}
+            />
           </div>
-          <p className="text-xs text-slate-500">Total Pelanggan</p>
-          <p className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-            12,480
-          </p>
-          <p className="text-[10px] font-medium text-emerald-700 mt-1">
-            +8,2% dari periode sebelumnya
-          </p>
-        </div>
 
-        {/* KPI 2: Rata-rata Nilai Pesanan */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <div className="w-8 h-8 rounded-lg bg-blue-50 text-brand-600 flex items-center justify-center mb-3">
-            <CreditCard className="w-4 h-4 stroke-[2]" />
-          </div>
-          <p className="text-xs text-slate-500">Rata-rata Nilai Pesanan</p>
-          <p className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-            $84.20
-          </p>
-          <p className="text-[10px] font-medium text-emerald-700 mt-1">
-            +4,7% dari periode sebelumnya
-          </p>
-        </div>
+          <ClusterScatterPlot
+            clusters={activeAnalysis.clusters}
+            customers={activeAnalysis.customers || []}
+            axisMode={scatterAxis}
+            onSelectCustomer={handleOpenCustomer}
+          />
+        </Card>
 
-        {/* KPI 3: Pembelian Ulang */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <div className="w-8 h-8 rounded-lg bg-blue-50 text-brand-600 flex items-center justify-center mb-3">
-            <RefreshCw className="w-4 h-4 stroke-[2]" />
-          </div>
-          <p className="text-xs text-slate-500">Pembelian Ulang</p>
-          <p className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-            38.6%
-          </p>
-          <p className="text-[10px] font-medium text-emerald-700 mt-1">
-            +2,1% dari periode sebelumnya
-          </p>
-        </div>
-
-        {/* KPI 4: Segmen Teridentifikasi */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <div className="w-8 h-8 rounded-lg bg-blue-50 text-brand-600 flex items-center justify-center mb-3">
-            <Layers className="w-4 h-4 stroke-[2]" />
-          </div>
-          <p className="text-xs text-slate-500">Segmen Teridentifikasi</p>
-          <p className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-            4
-          </p>
-          <p className="text-[10px] text-slate-400 mt-1">
-            Jumlah cluster optimal
-          </p>
-        </div>
-      </div>
-
-      {/* ── 2-Column Section: Peta Perilaku Pelanggan & Insight Utama (Figma 54:7444) ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left Card (8 cols): Peta Perilaku Pelanggan (Scatter Plot) (Figma 54:7445) */}
-        <div className="lg:col-span-8 bg-white border border-border-subtle rounded-xl p-5 sm:p-6 shadow-xs flex flex-col justify-between">
+        <Card
+          padding="p-5 flex flex-col justify-between space-y-5 h-full"
+          className="xl:col-span-4"
+        >
           <div>
-            <div className="flex items-center justify-between pb-3 border-b border-border-subtle">
-              <div>
-                <h3 className="text-[15px] font-semibold text-slate-900">
-                  Peta Perilaku Pelanggan
-                </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Segmen berdasarkan Recency, Frequency, dan Monetary
-                </p>
-              </div>
-
-              {/* Mode Dropdown (Figma 54:7455) */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setIsScatterModeOpen(!isScatterModeOpen)}
-                  className="inline-flex items-center gap-1.5 h-8 px-2.5 bg-white border border-border-subtle rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
-                >
-                  <span>{scatterMode}</span>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                </button>
-
-                {isScatterModeOpen && (
-                  <div className="absolute right-0 mt-1 w-44 bg-white border border-border-subtle rounded-lg shadow-dropdown py-1 z-20">
-                    {['Frekuensi vs. Nilai', 'Kebaruan vs. Nilai'].map((opt) => (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => {
-                          setScatterMode(opt);
-                          setIsScatterModeOpen(false);
-                        }}
-                        className={`w-full text-left px-3 py-1.5 text-xs ${
-                          scatterMode === opt
-                            ? 'bg-brand-50 text-brand-700 font-semibold'
-                            : 'text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        {opt}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Scatter Plot SVG (Figma 54:7460) */}
-            <div className="mt-4 relative pl-8 pb-7 pr-2 pt-2 bg-surface-ground rounded-xl border border-border-subtle">
-              {/* Y Axis Label */}
-              <span className="absolute left-1 top-1/2 -translate-y-1/2 -rotate-90 text-[10px] text-slate-400 font-medium tracking-tight">
-                Nilai pesanan
-              </span>
-
-              <svg viewBox="0 0 520 220" className="w-full h-52 overflow-visible">
-                {/* Horizontal Grid Lines */}
-                <line x1="20" y1="30" x2="500" y2="30" stroke="#e2e8f0" strokeDasharray="3 3" />
-                <line x1="20" y1="80" x2="500" y2="80" stroke="#e2e8f0" strokeDasharray="3 3" />
-                <line x1="20" y1="130" x2="500" y2="130" stroke="#e2e8f0" strokeDasharray="3 3" />
-                <line x1="20" y1="180" x2="500" y2="180" stroke="#cbd5e1" />
-
-                {/* Vertical Grid Lines */}
-                <line x1="20" y1="20" x2="20" y2="180" stroke="#cbd5e1" />
-                <line x1="140" y1="20" x2="140" y2="180" stroke="#e2e8f0" strokeDasharray="3 3" />
-                <line x1="260" y1="20" x2="260" y2="180" stroke="#e2e8f0" strokeDasharray="3 3" />
-                <line x1="380" y1="20" x2="380" y2="180" stroke="#e2e8f0" strokeDasharray="3 3" />
-
-                {/* Render Scatter Points */}
-                {SCATTER_POINTS.map((pt) => {
-                  const isHovered = hoveredPoint?.id === pt.id;
-                  return (
-                    <g
-                      key={pt.id}
-                      className="cursor-pointer"
-                      onMouseEnter={() => setHoveredPoint(pt)}
-                      onMouseLeave={() => setHoveredPoint(null)}
-                    >
-                      {pt.shape === 'circle' && (
-                        <circle
-                          cx={pt.x}
-                          cy={pt.y}
-                          r={isHovered ? '7' : '5'}
-                          fill={pt.color}
-                          fillOpacity={isHovered ? 1 : 0.85}
-                          stroke="#ffffff"
-                          strokeWidth="1.5"
-                          className="transition-all duration-150"
-                        />
-                      )}
-                      {pt.shape === 'square' && (
-                        <rect
-                          x={pt.x - (isHovered ? 6 : 4.5)}
-                          y={pt.y - (isHovered ? 6 : 4.5)}
-                          width={isHovered ? 12 : 9}
-                          height={isHovered ? 12 : 9}
-                          fill={pt.color}
-                          fillOpacity={isHovered ? 1 : 0.85}
-                          stroke="#ffffff"
-                          strokeWidth="1.5"
-                          className="transition-all duration-150"
-                        />
-                      )}
-                      {pt.shape === 'diamond' && (
-                        <polygon
-                          points={`${pt.x},${pt.y - (isHovered ? 7 : 5)} ${pt.x + (isHovered ? 7 : 5)},${pt.y} ${pt.x},${pt.y + (isHovered ? 7 : 5)} ${pt.x - (isHovered ? 7 : 5)},${pt.y}`}
-                          fill={pt.color}
-                          fillOpacity={isHovered ? 1 : 0.85}
-                          stroke="#ffffff"
-                          strokeWidth="1.5"
-                          className="transition-all duration-150"
-                        />
-                      )}
-                      {pt.shape === 'triangle' && (
-                        <polygon
-                          points={`${pt.x},${pt.y - (isHovered ? 7 : 5)} ${pt.x + (isHovered ? 6 : 4.5)},${pt.y + (isHovered ? 6 : 4.5)} ${pt.x - (isHovered ? 6 : 4.5)},${pt.y + (isHovered ? 6 : 4.5)}`}
-                          fill={pt.color}
-                          fillOpacity={isHovered ? 1 : 0.85}
-                          stroke="#ffffff"
-                          strokeWidth="1.5"
-                          className="transition-all duration-150"
-                        />
-                      )}
-                    </g>
-                  );
-                })}
-              </svg>
-
-              {/* Tooltip on Hover */}
-              {hoveredPoint && (
-                <div
-                  className="absolute z-20 px-2 py-1 bg-slate-900 text-white text-[10px] rounded shadow-md pointer-events-none"
-                  style={{
-                    left: `${Math.min(Math.max(hoveredPoint.x - 20, 10), 380)}px`,
-                    top: `${hoveredPoint.y - 10}px`,
-                  }}
-                >
-                  ID: #{hoveredPoint.id} · {hoveredPoint.seg}
-                </div>
-              )}
-
-              {/* X Axis Label */}
-              <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 text-[10px] text-slate-400 font-medium">
-                Frekuensi pembelian
-              </span>
-            </div>
-
-            {/* Scatter Legend (Figma 54:7545) */}
-            <div className="flex flex-wrap items-center justify-center gap-5 mt-3 text-[11px] text-slate-600">
-              <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-[#2563eb]" />
-                <span>Bernilai Tinggi</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-[1px] bg-[#0891b2]" />
-                <span>Setia</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rotate-45 rounded-[1px] bg-[#6366f1]" />
-                <span>Potensial</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-0 h-0 border-l-[4px] border-l-transparent border-r-[4px] border-r-transparent border-b-[7px] border-b-[#0d9488]" />
-                <span>Berisiko</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Card (4 cols): Insight Utama (Figma 54:7564) */}
-        <div className="lg:col-span-4 bg-white border border-border-subtle rounded-xl p-5 sm:p-6 shadow-xs flex flex-col justify-between">
-          <div>
-            <h3 className="text-[15px] font-semibold text-slate-900">
-              Insight Utama
-            </h3>
-
-            {/* Sparkle Icon Box (Figma 54:7568) */}
-            <div className="w-10 h-10 rounded-xl bg-blue-100 text-brand-600 flex items-center justify-center my-4">
-              <Sparkles className="w-5 h-5 stroke-[2]" />
-            </div>
-
-            {/* Headline (Figma 54:7573) */}
-            <h4 className="text-base font-semibold text-slate-900 leading-snug">
-              Pelanggan bernilai tinggi menyumbang 58% dari total pendapatan
-            </h4>
-
-            {/* Paragraph (Figma 54:7576) */}
-            <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-              Mereka mencakup 36% dari pelanggan dan bertransaksi 2,8× lebih sering dibandingkan rata-rata.
+            <h2 className="font-display text-[17px] font-bold text-ink">
+              Komposisi Segmen
+            </h2>
+            <p className="text-[12px] text-ink-muted mt-0.5 tabular">
+              Total {formatNumber(total)} pelanggan
             </p>
-
-            {/* Progress Bar (Figma 54:7578) */}
-            <div className="mt-5 space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500">Kontribusi Pendapatan</span>
-                <span className="font-bold text-slate-900">58%</span>
-              </div>
-              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+            <div className="mt-3 h-3 w-full rounded-full overflow-hidden flex gap-0.5 bg-canvas">
+              {activeAnalysis.clusters.map((cl, idx) => (
                 <div
-                  className="h-full bg-brand-600 rounded-full transition-all duration-500"
-                  style={{ width: '58%' }}
+                  key={cl.code}
+                  style={{
+                    width: `${(cl.count / (total || 1)) * 100}%`,
+                    backgroundColor: getClusterColor(idx),
+                  }}
                 />
-              </div>
+              ))}
+            </div>
+            <div className="mt-3.5 space-y-2 text-[13px] tabular">
+              {activeAnalysis.clusters.map((cl, idx) => (
+                <div key={cl.code} className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 text-ink">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: getClusterColor(idx) }}
+                      aria-hidden="true"
+                    />
+                    {cl.segment}
+                  </span>
+                  <span className="text-ink-muted">
+                    <strong className="text-ink font-medium">
+                      {formatNumber(cl.count)}
+                    </strong>{' '}
+                    ({formatDecimal((cl.count / (total || 1)) * 100, 1)}%)
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
 
-          <div className="pt-6">
-            <Link to="/analysis/insights" className="block">
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full justify-center bg-white border-border-subtle hover:bg-slate-50"
-                icon={ArrowRight}
-                iconPosition="right"
-              >
-                Jelajahi Pelanggan
-              </Button>
-            </Link>
+          <div className="pt-4 border-t border-line">
+            <div className="flex items-baseline justify-between mb-2">
+              <h3 className="font-display text-[15px] font-bold text-ink">
+                Distribusi Level Loyalitas
+              </h3>
+              <span className="text-[11px] text-ink-muted tabular">0–100</span>
+            </div>
+            <div className="space-y-2 text-[12px] tabular">
+              {activeAnalysis.loyaltyDist.map((ld) => {
+                const pct = (ld.count / (total || 1)) * 100;
+                const style = LEVEL_STYLES[ld.level] || LEVEL_STYLES.Sedang;
+                return (
+                  <div
+                    key={ld.level}
+                    className="grid grid-cols-12 items-center gap-2"
+                  >
+                    <span
+                      className="col-span-5 text-ink-muted truncate"
+                      title={`Skor ${ld.range}`}
+                    >
+                      {ld.level}
+                    </span>
+                    <div className="col-span-5 h-2 rounded-full bg-canvas overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${pct.toFixed(1)}%`,
+                          backgroundColor: style.bar,
+                        }}
+                      />
+                    </div>
+                    <span className="col-span-2 text-right text-ink">
+                      {pct.toFixed(0)}%
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        </Card>
       </div>
 
-      {/* ── Section 3: Rincian Segmen Table Card (Figma 54:7598) ── */}
-      <div className="bg-white border border-border-subtle rounded-xl shadow-xs overflow-hidden">
-        <div className="p-5 sm:px-6 sm:py-4 border-b border-border-subtle">
-          <h3 className="text-[15px] font-semibold text-slate-900">
-            Rincian Segmen
-          </h3>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Metrik perilaku utama untuk setiap cluster pelanggan
-          </p>
-        </div>
-
+      {/* Segment RFM Characteristics Table */}
+      <Card
+        padding="p-0"
+        header={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-[17px] font-bold text-ink">
+              Karakteristik RFM per Segmen
+            </h2>
+            <span
+              className="inline-flex items-center gap-1.5 text-[12px] text-ink-muted"
+              title="Nilai pusat segmen berasal dari transformasi balik ruang ter-scale pada FCM, berbeda dengan rata-rata aritmetika langsung."
+            >
+              <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Nilai pusat segmen hasil pemodelan FCM</span>
+            </span>
+          </div>
+        }
+      >
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse text-[13px] tabular">
             <thead>
-              <tr className="bg-surface-ground border-b border-border-subtle text-[11px] font-semibold text-slate-500">
-                <th className="py-3 px-6">Segmen</th>
-                <th className="py-3 px-5">Pelanggan</th>
-                <th className="py-3 px-5">Proporsi</th>
-                <th className="py-3 px-5">Rata-rata Recency</th>
-                <th className="py-3 px-5">Rata-rata Frequency</th>
-                <th className="py-3 px-6">Rata-rata Nilai Pesanan</th>
+              <tr className="border-b border-line text-[12px] text-ink-muted">
+                <th scope="col" className="py-2.5 px-5 font-medium">
+                  Segmen
+                </th>
+                <th scope="col" className="py-2.5 px-4 font-medium text-right">
+                  Pelanggan
+                </th>
+                <th scope="col" className="py-2.5 px-4 font-medium text-right">
+                  Pusat Recency
+                </th>
+                <th scope="col" className="py-2.5 px-4 font-medium text-right">
+                  Pusat Frequency
+                </th>
+                <th scope="col" className="py-2.5 px-4 font-medium text-right">
+                  Pusat Monetary
+                </th>
+                <th scope="col" className="py-2.5 px-5 font-medium text-right">
+                  Rata-rata Skor
+                </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border-subtle text-xs">
-              {SEGMENTS_DATA.map((s) => (
-                <tr key={s.name} className="hover:bg-slate-50/70 transition-colors">
-                  {/* Segmen Name with Dot */}
-                  <td className="py-3.5 px-6 font-semibold text-slate-900">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: s.color }}
-                      />
-                      <span>{s.name}</span>
-                    </div>
+            <tbody className="divide-y divide-line">
+              {activeAnalysis.clusters.map((cl, idx) => (
+                <tr key={cl.code}>
+                  <td className="py-3 px-5 font-medium text-ink">
+                    <span
+                      className="inline-block w-2 h-2 rounded-full mr-2"
+                      style={{ backgroundColor: getClusterColor(idx) }}
+                      aria-hidden="true"
+                    />
+                    {cl.segment}
                   </td>
-
-                  {/* Pelanggan */}
-                  <td className="py-3.5 px-5 font-mono text-slate-600">
-                    {s.count}
+                  <td className="py-3 px-4 text-right">
+                    {formatNumber(cl.count)}
                   </td>
-
-                  {/* Proporsi */}
-                  <td className="py-3.5 px-5 font-mono text-slate-700">
-                    {s.pct}
+                  <td className="py-3 px-4 text-right">
+                    {cl.center.recency} hari
                   </td>
-
-                  {/* Rata-rata Recency */}
-                  <td className="py-3.5 px-5 text-slate-600">
-                    {s.recency}
+                  <td className="py-3 px-4 text-right">
+                    {cl.center.frequency} invoice
                   </td>
-
-                  {/* Rata-rata Frequency */}
-                  <td className="py-3.5 px-5 font-mono text-slate-600">
-                    {s.freq}
+                  <td className="py-3 px-4 text-right">
+                    {formatGBP(cl.center.monetary)}
                   </td>
-
-                  {/* Rata-rata Nilai Pesanan */}
-                  <td className="py-3.5 px-6 font-semibold text-slate-900">
-                    {s.orderVal}
+                  <td className="py-3 px-5 text-right font-semibold text-cobalt">
+                    {formatDecimal(cl.avgScore, 1)}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      </div>
+      </Card>
+
+      {/* Customer Sample Table */}
+      <Card
+        padding="p-0"
+        header={
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-[17px] font-bold text-ink">
+                Daftar Pelanggan
+              </h2>
+              <p className="text-[12.5px] text-ink-muted mt-0.5">
+                Klik baris untuk melihat detail keanggotaan cluster dan rekomendasi pelanggan.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search
+                  className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={searchId}
+                  onChange={(e) => {
+                    setSearchId(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Cari Customer ID..."
+                  aria-label="Cari Customer ID"
+                  className="text-[13px] border border-line rounded-full pl-8 pr-3.5 py-1.5 w-44 bg-surface text-ink focus:outline-none"
+                />
+              </div>
+
+              <Select
+                size="sm"
+                pill
+                wrapperClassName="w-auto"
+                value={clusterFilter}
+                onChange={(e) => handleClusterFilterChange(e.target.value)}
+                aria-label="Filter segmen"
+                options={[
+                  { value: 'ALL', label: 'Semua Segmen' },
+                  ...activeAnalysis.clusters.map((cl) => ({
+                    value: cl.code,
+                    label: cl.segment,
+                  })),
+                ]}
+              />
+
+              <Select
+                size="sm"
+                pill
+                wrapperClassName="w-auto"
+                value={levelFilter}
+                onChange={(e) => {
+                  setLevelFilter(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Filter level loyalitas"
+                options={[
+                  { value: 'ALL', label: 'Semua Level Loyalitas' },
+                  ...[
+                    'Sangat Tinggi',
+                    'Tinggi',
+                    'Sedang',
+                    'Rendah',
+                    'Sangat Rendah',
+                  ].map((lvl) => ({ value: lvl, label: lvl })),
+                ]}
+              />
+            </div>
+          </div>
+        }
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-muted">
+            <span className="tabular">
+              Menampilkan {pageRows.length} dari {filteredCustomers.length} sampel pelanggan (total {formatNumber(total)})
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 rounded border border-line bg-surface hover:bg-canvas disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+              >
+                Sebelumnya
+              </button>
+              <span className="px-2 tabular text-ink font-medium">
+                Hal {currentPage}/{totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="px-2.5 py-1 rounded border border-line bg-surface hover:bg-canvas disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+              >
+                Berikutnya
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-line text-[12px] text-ink-muted">
+                <th scope="col" className="py-3 px-4 font-medium">
+                  Customer ID
+                </th>
+                <th scope="col" className="py-3 px-4 font-medium">
+                  Segmen
+                </th>
+                <th scope="col" className="py-3 px-4 font-medium">
+                  Keanggotaan Cluster
+                </th>
+                <th scope="col" className="py-3 px-4 font-medium">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('recency')}
+                    className="hover:text-ink cursor-pointer font-medium"
+                  >
+                    Recency ↕
+                  </button>
+                </th>
+                <th scope="col" className="py-3 px-4 font-medium">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('frequency')}
+                    className="hover:text-ink cursor-pointer font-medium"
+                  >
+                    Frequency ↕
+                  </button>
+                </th>
+                <th scope="col" className="py-3 px-4 font-medium">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('monetary')}
+                    className="hover:text-ink cursor-pointer font-medium"
+                  >
+                    Monetary (GBP) ↕
+                  </button>
+                </th>
+                <th scope="col" className="py-3 px-4 font-medium text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('score')}
+                    className="hover:text-ink cursor-pointer font-medium"
+                  >
+                    Skor &amp; Level ↕
+                  </button>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line text-[13.5px] tabular">
+              {pageRows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="py-8 px-4 text-center text-ink-muted"
+                  >
+                    Tidak ada pelanggan sampel yang cocok dengan filter.
+                  </td>
+                </tr>
+              ) : (
+                pageRows.map((c) => {
+                  const style = LEVEL_STYLES[c.level] || LEVEL_STYLES.Sedang;
+                  return (
+                    <tr
+                      key={c.id}
+                      onClick={() => handleOpenCustomer(c.id)}
+                      className="hover:bg-canvas/70 cursor-pointer transition-colors"
+                    >
+                      <td className="py-3 px-4">
+                        <span className="inline-block px-2 py-0.5 rounded-md bg-[#F4F5F8] font-medium text-ink text-[13px]">
+                          #{c.id}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className="inline-block w-2 h-2 rounded-full mr-1.5"
+                          style={{ backgroundColor: getClusterColor(c.domIdx) }}
+                          aria-hidden="true"
+                        />
+                        {c.segment}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2">
+                          <div className="w-24 h-2 rounded-full bg-canvas overflow-hidden flex shrink-0">
+                            {c.mu.map((m, idx) => (
+                              <div
+                                key={idx}
+                                style={{
+                                  width: `${Math.round(m * 100)}%`,
+                                  backgroundColor: getClusterColor(idx),
+                                }}
+                              />
+                            ))}
+                          </div>
+                          <span className="text-[12px] text-ink-muted whitespace-nowrap">
+                            Keanggotaan: {formatDecimal(c.maxMu, 2)}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-ink-muted whitespace-nowrap">
+                        {c.recency} hari
+                      </td>
+                      <td className="py-3 px-4 text-ink-muted whitespace-nowrap">
+                        {c.frequency} invoice
+                      </td>
+                      <td className="py-3 px-4 text-ink whitespace-nowrap">
+                        {formatGBP(c.monetary)}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <span className="font-semibold text-ink mr-2">
+                          {c.score}
+                        </span>
+                        <Badge variant={style.badgeVariant} size="sm">
+                          {c.level}
+                        </Badge>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {/* Slide-Over Quick Detail Drawer */}
+      <CustomerDetailDrawer
+        open={drawerOpen}
+        analysis={activeAnalysis}
+        customerId={selectedCustomerId}
+        onClose={() => setDrawerOpen(false)}
+        onOpenFullPage={() => {
+          setDrawerOpen(false);
+          navigate(
+            `/analysis/customer-detail?id=${encodeURIComponent(
+              selectedCustomerId
+            )}`
+          );
+        }}
+      />
     </div>
   );
 }

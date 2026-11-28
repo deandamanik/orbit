@@ -1,65 +1,178 @@
 @import "tailwindcss";
 
+:root {
+  --cobalt: #3155E7;
+  --cobalt-hover: #2445CE;
+  --cobalt-deep: #203EC0;
+  --tangerine: #F58A42;
+  --tangerine-dark: #C9621C;
+  --ink: #171923;
+  --muted: #737782;
+  --canvas: #F5F6F9;
+  --shell: #F9FAFC;
+  --surface: #FFFFFF;
+  --soft-blue: #EEF1FF;
+  --soft-orange: #FFF2E7;
+  --border: #E7E9EF;
+  --border-hover: #D5DAE4;
+}
+
 @theme {
-  /* Font Family */
-  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  /* Typography */
+  --font-sans: 'Geist', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Manrope', system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
 
-  /* Primary Brand Palette (Figma Blue) */
-  --color-brand-50: #eff6ff;
-  --color-brand-100: #dbeafe;
-  --color-brand-200: #bfdbfe;
-  --color-brand-300: #93c5fd;
-  --color-brand-400: #60a5fa;
-  --color-brand-500: #3b82f6;
-  --color-brand-600: #2563eb;
-  --color-brand-700: #1d4ed8;
-  --color-brand-800: #1e40af;
-  --color-brand-900: #1e3a8a;
+  /* Design Tokens */
+  --color-cobalt: #3155E7;
+  --color-cobalt-hover: #2445CE;
+  --color-cobalt-deep: #203EC0;
+  --color-cobalt-soft: #EEF1FF;
+  --color-cobalt-border: #D5DEFF;
 
-  /* Surface & Border System (Figma Slate) */
-  --color-surface-ground: #f8fafc;
-  --color-surface-card: #ffffff;
-  --color-border-subtle: #e2e8f0;
-  --color-border-input: #cbd5e1;
+  --color-tangerine: #F58A42;
+  --color-tangerine-dark: #C9621C;
+  --color-tangerine-soft: #FFF2E7;
 
-  /* Semantic Customer Segments (Mapped to Figma Colors) */
-  --color-segment-high: #0d9488;       /* Teal - High Value */
-  --color-segment-high-bg: #f0fdfa;
-  --color-segment-high-border: #99f6e4;
+  --color-ink: #171923;
+  --color-ink-muted: #737782;
 
-  --color-segment-loyal: #2563eb;      /* Blue - Loyal */
-  --color-segment-loyal-bg: #eff6ff;
-  --color-segment-loyal-border: #bfdbfe;
+  --color-canvas: #F5F6F9;
+  --color-shell: #F9FAFC;
+  --color-surface: #FFFFFF;
+  --color-line: #E7E9EF;
+  --color-line-hover: #D5DAE4;
 
-  --color-segment-promising: #0891b2;  /* Cyan - Promising */
-  --color-segment-promising-bg: #ecfeff;
-  --color-segment-promising-border: #a5f3fc;
-
-  --color-segment-risk: #6366f1;       /* Indigo/Purple - At Risk */
-  --color-segment-risk-bg: #eef2ff;
-  --color-segment-risk-border: #c7d2fe;
-
-  /* Shadows from Figma */
-  --shadow-card: 0px 8px 12px rgba(15, 23, 42, 0.06);
-  --shadow-card-hover: 0px 14px 24px rgba(15, 23, 42, 0.09);
-  --shadow-dropdown: 0px 12px 32px rgba(15, 23, 42, 0.12);
+  /* Shadows */
+  --shadow-card: 0 1px 2px rgba(23, 25, 35, 0.02);
+  --shadow-card-hover: 0 4px 16px -4px rgba(23, 25, 35, 0.05);
+  --shadow-featured: 0 6px 20px -6px rgba(49, 85, 231, 0.35);
+  --shadow-dropdown: 0 8px 24px -4px rgba(23, 25, 35, 0.08), 0 2px 6px -2px rgba(23, 25, 35, 0.04);
 }
 
 /* Global Base */
 html {
   font-family: var(--font-sans);
   color-scheme: light;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 body {
-  background-color: var(--color-surface-ground);
-  color: #0f172a;
+  font-family: var(--font-sans);
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-size: 14px;
+  letter-spacing: -0.005em;
   margin: 0;
   padding: 0;
   min-height: 100vh;
 }
 
-/* Clean Modern Scrollbar */
+/* Typography Hierarchy */
+h1,
+h2,
+h3,
+.font-kpi,
+.font-display {
+  font-family: var(--font-display);
+}
+
+main h1 {
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+main h2 {
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.font-kpi {
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Unified Modern Bento Card System */
+.bento-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(23, 25, 35, 0.02);
+}
+
+.bento-card-interactive {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(23, 25, 35, 0.02);
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.bento-card-interactive:hover {
+  border-color: #D5DAE4;
+  box-shadow: 0 6px 20px -6px rgba(23, 25, 35, 0.07);
+}
+
+.bento-featured {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(255, 255, 255, 0.14), transparent 55%),
+    linear-gradient(180deg, #3155E7 0%, #2445CE 100%);
+  border: 1px solid #2A4BD7;
+  border-radius: 16px;
+  color: #FFFFFF;
+  box-shadow: 0 8px 24px -8px rgba(49, 85, 231, 0.35);
+}
+
+/* Subtle Table Header Wash */
+table thead tr {
+  background-color: #F9FAFC;
+}
+
+/* Form Focus Baseline */
+input[type='text']:focus,
+input[type='email']:focus,
+input[type='password']:focus,
+input[type='number']:focus,
+select:focus {
+  border-color: var(--cobalt);
+  box-shadow: 0 0 0 3px rgba(49, 85, 231, 0.1);
+}
+
+/* Subtle Motion */
+@keyframes orbitFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-animate {
+  animation: orbitFadeIn 220ms ease-out both;
+}
+
+.tab-animate {
+  animation: orbitFadeIn 180ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-animate,
+  .tab-animate {
+    animation: none !important;
+  }
+}
+
+/* Subtle Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -70,10 +183,10 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: #D5DAE4;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #A9B0BE;
 }

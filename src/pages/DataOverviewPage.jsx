@@ -1,339 +1,303 @@
-import { useState } from 'react';
-import { useSearchParams, Link } from 'react-router-dom';
-import {
-  Users,
-  CreditCard,
-  Calendar,
-  ShieldCheck,
-  Download,
-  CheckCircle2,
-  AlertTriangle,
-  ArrowRight,
-} from 'lucide-react';
-import Button from '../components/ui/Button';
-
-const MONTHLY_DATA = [
-  { month: 'Jul', count: '2.410', heightPct: 61 },
-  { month: 'Agu', count: '2.650', heightPct: 68 },
-  { month: 'Sep', count: '2.120', heightPct: 54 },
-  { month: 'Okt', count: '3.010', heightPct: 76 },
-  { month: 'Nov', count: '2.840', heightPct: 72 },
-  { month: 'Des', count: '3.280', heightPct: 83 },
-  { month: 'Jan', count: '2.590', heightPct: 66 },
-  { month: 'Feb', count: '3.520', heightPct: 89 },
-  { month: 'Mar', count: '3.080', heightPct: 78 },
-  { month: 'Apr', count: '3.710', heightPct: 94 },
-  { month: 'Mei', count: '3.450', heightPct: 87 },
-  { month: 'Jun', count: '3.960', heightPct: 100 },
-];
-
-const COLUMN_PROFILES = [
-  {
-    col: 'customer_id',
-    type: 'Text',
-    completeness: '100%',
-    unique: '12,480',
-    status: 'Valid',
-    statusVariant: 'success',
-  },
-  {
-    col: 'order_date',
-    type: 'Tanggal',
-    completeness: '100%',
-    unique: '364',
-    status: 'Valid',
-    statusVariant: 'success',
-  },
-  {
-    col: 'order_value',
-    type: 'Decimal',
-    completeness: '99.8%',
-    unique: '8,214',
-    status: 'Perlu ditinjau',
-    statusVariant: 'warning',
-  },
-  {
-    col: 'order_id',
-    type: 'Text',
-    completeness: '100%',
-    unique: '31,906',
-    status: 'Valid',
-    statusVariant: 'success',
-  },
-];
+import { useNavigate } from 'react-router-dom';
+import { ArrowRight, Database } from 'lucide-react';
+import { Button, Card, EmptyState, PageHeader } from '../components/ui';
+import { useAnalysis } from '../context/useAnalysis';
+import { formatGBP, formatNumber } from '../data/mockAnalyses';
 
 export default function DataOverviewPage() {
-  const [searchParams] = useSearchParams();
-  const datasetName = searchParams.get('dataset') || 'retail_customers_q2.csv';
+  const navigate = useNavigate();
+  const { activeAnalysis } = useAnalysis();
 
-  const [hoveredMonth, setHoveredMonth] = useState(null);
+  if (!activeAnalysis) {
+    return (
+      <div className="space-y-6 page-animate">
+        <PageHeader
+          title="Data Overview"
+          description="Ringkasan kualitas dataset dan statistik dasar fitur RFM."
+        />
+        <EmptyState
+          icon={Database}
+          title="Membutuhkan Dataset Aktif"
+          description="Unggah dataset baru atau pilih analisis dari riwayat untuk melihat Data Overview."
+          primaryAction={{
+            label: 'Upload Dataset',
+            onClick: () => navigate('/upload'),
+          }}
+          secondaryAction={{
+            label: 'Buka Riwayat Analisis',
+            onClick: () => navigate('/history'),
+          }}
+        />
+      </div>
+    );
+  }
 
-  const handleExportQuality = () => {
-    const report =
-      `LAPORAN KUALITAS DATASET - ORBIT\n` +
-      `Dataset: ${datasetName}\n` +
-      `Skor Kualitas: 96 / 100\n` +
-      `Jumlah Pelanggan: 12,480\n` +
-      `Total Transaksi: 31,906\n` +
-      `Cakupan Periode: 365 hari (Jul 2024 – Jun 2025)\n` +
-      `Kelengkapan Data: 99.8%\n\n` +
-      `PROFIL KOLOM:\n` +
-      COLUMN_PROFILES.map(
-        (c) => `- ${c.col}: Tipe=${c.type}, Kelengkapan=${c.completeness}, Unik=${c.unique}, Status=${c.status}`
-      ).join('\n');
+  const hasRaw =
+    activeAnalysis.rawRows !== null && activeAnalysis.cleanRows !== null;
+  const retention = hasRaw
+    ? `${((activeAnalysis.cleanRows / activeAnalysis.rawRows) * 100)
+        .toFixed(1)
+        .replace('.', ',')}%`
+    : 'Tidak tersedia';
 
-    const blob = new Blob([report], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `kualitas_${datasetName.replace('.csv', '')}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const recency = activeAnalysis.rfmStats?.recency || {};
+  const frequency = activeAnalysis.rfmStats?.frequency || {};
+  const monetary = activeAnalysis.rfmStats?.monetary || {};
 
   return (
-    <div className="w-full max-w-5xl mx-auto space-y-6">
-      {/* ── Top Header (Figma 54:6080) ── */}
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-        <div>
-          {/* Active Dataset Tag (Figma 54:6082) */}
-          <p className="text-[10px] font-bold tracking-[0.6px] text-brand-700 uppercase mb-1">
-            {datasetName}
-          </p>
-          <h1 className="text-[26px] font-bold text-slate-900 tracking-tight leading-tight">
-            Ringkasan Data
-          </h1>
-          <p className="text-sm text-slate-500 mt-1 max-w-2xl">
-            Tinjau struktur, kualitas, dan cakupan Dataset sebelum menginterpretasikan hasil analisis.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2.5 shrink-0">
+    <div className="space-y-6 page-animate">
+      <PageHeader
+        title="Data Overview"
+        description={
+          <>
+            Ringkasan kualitas data dan statistik dasar RFM untuk{' '}
+            <strong className="text-ink font-semibold">
+              {activeAnalysis.filename}
+            </strong>
+            .
+          </>
+        }
+        actions={
           <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExportQuality}
-            icon={Download}
+            variant="primary"
+            pill
+            size="md"
+            icon={ArrowRight}
+            iconPosition="right"
+            onClick={() => navigate('/analysis/eda')}
+            className="text-[13px] px-4 py-2 h-auto"
           >
-            Export Kualitas Data
+            Lanjut ke EDA
           </Button>
+        }
+      />
 
-          <Link to="/analysis/eda">
-            <Button variant="primary" size="sm" icon={ArrowRight} iconPosition="right">
-              Lanjut ke EDA
-            </Button>
-          </Link>
-        </div>
-      </div>
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Left Column: Cleaning Summary & RFM Feature Summary */}
+        <div className="xl:col-span-7 space-y-5">
+          <Card padding="p-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+              <h2 className="font-display text-[18px] font-bold text-ink">
+                {hasRaw ? 'Ringkasan Pembersihan Data' : 'Ringkasan Impor Data RFM'}
+              </h2>
+              <span className="text-[12px] text-ink-muted tabular">
+                {hasRaw ? `Retensi: ${retention}` : 'Impor RFM langsung'}
+              </span>
+            </div>
 
-      {/* ── 4 Metric KPI Cards (Figma 54:6099) ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* KPI 1: Jumlah Pelanggan */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <div className="w-8 h-8 rounded-lg bg-blue-50 text-brand-600 flex items-center justify-center mb-3">
-            <Users className="w-4 h-4 stroke-[2]" />
-          </div>
-          <p className="text-xs text-slate-500">Jumlah Pelanggan</p>
-          <p className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-            12,480
-          </p>
-          <p className="text-[10px] text-slate-400 mt-1">ID pelanggan unik</p>
-        </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-4 border-b border-line tabular">
+              <div>
+                <div className="text-[12px] text-ink-muted">Transaksi Awal</div>
+                <div className="font-kpi text-[24px] text-ink mt-0.5">
+                  {formatNumber(activeAnalysis.rawRows)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[12px] text-ink-muted">Transaksi Bersih</div>
+                <div className="font-kpi text-[24px] text-cobalt mt-0.5">
+                  {formatNumber(activeAnalysis.cleanRows)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[12px] text-ink-muted">Data Dihapus</div>
+                <div className="font-kpi text-[24px] text-tangerine-dark mt-0.5">
+                  {formatNumber(activeAnalysis.removedRows)}
+                </div>
+              </div>
+            </div>
 
-        {/* KPI 2: Transaksi */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <div className="w-8 h-8 rounded-lg bg-blue-50 text-brand-600 flex items-center justify-center mb-3">
-            <CreditCard className="w-4 h-4 stroke-[2]" />
-          </div>
-          <p className="text-xs text-slate-500">Transaksi</p>
-          <p className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-            31,906
-          </p>
-          <p className="text-[10px] text-slate-400 mt-1">Dari seluruh channel</p>
-        </div>
-
-        {/* KPI 3: Cakupan Periode */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <div className="w-8 h-8 rounded-lg bg-blue-50 text-brand-600 flex items-center justify-center mb-3">
-            <Calendar className="w-4 h-4 stroke-[2]" />
-          </div>
-          <p className="text-xs text-slate-500">Cakupan Periode</p>
-          <p className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-            365 hari
-          </p>
-          <p className="text-[10px] text-slate-400 mt-1">Jul 2024 – Jun 2025</p>
-        </div>
-
-        {/* KPI 4: Kelengkapan Data */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <div className="w-8 h-8 rounded-lg bg-blue-50 text-brand-600 flex items-center justify-center mb-3">
-            <ShieldCheck className="w-4 h-4 stroke-[2]" />
-          </div>
-          <p className="text-xs text-slate-500">Kelengkapan Data</p>
-          <p className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-            99.8%
-          </p>
-          <p className="text-[10px] font-semibold text-emerald-700 mt-1">
-            Siap dianalisis
-          </p>
-        </div>
-      </div>
-
-      {/* ── 2-Column Section: Cakupan Transaksi & Ringkasan Kualitas (Figma 54:6172) ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-        {/* Left Column (2/3): Cakupan Transaksi Bar Chart (Figma 54:6173) */}
-        <div className="lg:col-span-2 bg-white border border-border-subtle rounded-xl p-5 sm:p-6 shadow-xs flex flex-col justify-between">
-          <div>
-            <h3 className="text-[15px] font-semibold text-slate-900">
-              Cakupan Transaksi
-            </h3>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Jumlah catatan per bulan dalam Dataset yang di-import
-            </p>
-          </div>
-
-          {/* Bar Chart Container (Figma 54:6183) */}
-          <div className="mt-6 pt-2 pb-1 bg-surface-ground rounded-xl p-4 border border-border-subtle">
-            <div className="h-44 flex items-end justify-between gap-1.5 sm:gap-2 px-1">
-              {MONTHLY_DATA.map((item, idx) => (
-                <div
-                  key={item.month}
-                  className="flex-1 flex flex-col items-center justify-end h-full group relative cursor-pointer"
-                  onMouseEnter={() => setHoveredMonth(idx)}
-                  onMouseLeave={() => setHoveredMonth(null)}
-                >
-                  {/* Tooltip */}
-                  {hoveredMonth === idx && (
-                    <div className="absolute -top-9 z-10 px-2 py-1 bg-slate-900 text-white text-[10px] rounded shadow-md whitespace-nowrap pointer-events-none">
-                      {item.month}: {item.count} transaksi
-                    </div>
-                  )}
-
-                  {/* Bar */}
+            {hasRaw && activeAnalysis.rawRows > 0 && (
+              <div className="pt-3.5 pb-1 space-y-1.5">
+                <div className="h-2 w-full rounded-full bg-canvas overflow-hidden flex gap-0.5">
                   <div
-                    className="w-full max-w-[28px] bg-brand-600 rounded-t group-hover:bg-brand-700 transition-all duration-200"
-                    style={{ height: `${item.heightPct}%` }}
+                    className="h-full bg-cobalt rounded-l-full"
+                    style={{
+                      width: `${((activeAnalysis.cleanRows / activeAnalysis.rawRows) * 100).toFixed(1)}%`,
+                    }}
                   />
-
-                  {/* Month Label */}
-                  <span className="text-[10px] text-slate-500 mt-2 font-medium">
-                    {item.month}
+                  <div
+                    className="h-full bg-tangerine rounded-r-full"
+                    style={{
+                      width: `${((activeAnalysis.removedRows / activeAnalysis.rawRows) * 100).toFixed(1)}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11.5px] text-ink-muted tabular">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-cobalt" aria-hidden="true" />
+                    Lolos validasi ({retention})
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-tangerine" aria-hidden="true" />
+                    Dihapus saat pembersihan
                   </span>
                 </div>
-              ))}
+              </div>
+            )}
+
+            {activeAnalysis.cleaningDetail ? (
+              <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] tabular">
+                <div>
+                  <div className="text-ink-muted">CustomerID kosong</div>
+                  <div className="font-medium text-ink mt-0.5">
+                    {formatNumber(activeAnalysis.cleaningDetail.missingCustomerId)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-ink-muted">Pembatalan (&quot;C&quot;)</div>
+                  <div className="font-medium text-ink mt-0.5">
+                    {formatNumber(activeAnalysis.cleaningDetail.cancellations)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-ink-muted">Qty / Price ≤ 0</div>
+                  <div className="font-medium text-ink mt-0.5">
+                    {formatNumber(activeAnalysis.cleaningDetail.nonPositiveQtyPrice)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-ink-muted">Duplikat</div>
+                  <div className="font-medium text-ink mt-0.5">
+                    {formatNumber(activeAnalysis.cleaningDetail.duplicates)}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-4 text-[13px] text-ink-muted leading-relaxed">
+                Statistik transaksi mentah tidak tersedia karena dataset diimpor dalam bentuk tabel RFM olahan.
+              </p>
+            )}
+          </Card>
+
+          <Card
+            padding="p-0"
+            header={
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="font-display text-[18px] font-bold text-ink">
+                  Ringkasan Fitur RFM (Skala Asli)
+                </h2>
+                <span className="text-[12px] text-ink-muted">
+                  Sebelum transformasi log1p + scaling
+                </span>
+              </div>
+            }
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[13px] tabular">
+                <thead>
+                  <tr className="border-b border-line text-[12px] text-ink-muted">
+                    <th scope="col" className="py-2.5 px-5 font-medium">
+                      Variabel (Satuan)
+                    </th>
+                    <th scope="col" className="py-2.5 px-3 font-medium text-right">
+                      Min
+                    </th>
+                    <th scope="col" className="py-2.5 px-3 font-medium text-right">
+                      Median
+                    </th>
+                    <th scope="col" className="py-2.5 px-3 font-medium text-right">
+                      Mean
+                    </th>
+                    <th scope="col" className="py-2.5 px-5 font-medium text-right">
+                      Max
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  <tr>
+                    <td className="py-3 px-5 font-medium text-ink">
+                      Recency (hari)
+                    </td>
+                    <td className="py-3 px-3 text-right">{recency.min}</td>
+                    <td className="py-3 px-3 text-right">{recency.median}</td>
+                    <td className="py-3 px-3 text-right">{recency.mean}</td>
+                    <td className="py-3 px-5 text-right">{recency.max}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-5 font-medium text-ink">
+                      Frequency (invoice unik)
+                    </td>
+                    <td className="py-3 px-3 text-right">{frequency.min}</td>
+                    <td className="py-3 px-3 text-right">{frequency.median}</td>
+                    <td className="py-3 px-3 text-right">{frequency.mean}</td>
+                    <td className="py-3 px-5 text-right">{frequency.max}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-5 font-medium text-ink">
+                      Monetary (GBP)
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      {formatGBP(monetary.min)}
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      {formatGBP(monetary.median)}
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      {formatGBP(monetary.mean)}
+                    </td>
+                    <td className="py-3 px-5 text-right text-tangerine-dark font-medium">
+                      {formatGBP(monetary.max)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
-          </div>
+          </Card>
         </div>
 
-        {/* Right Column (1/3): Ringkasan Kualitas (Figma 54:6245) */}
-        <div className="lg:col-span-1 bg-white border border-border-subtle rounded-xl p-5 sm:p-6 shadow-xs flex flex-col justify-between">
-          <div>
-            <h3 className="text-[15px] font-semibold text-slate-900">
-              Ringkasan Kualitas
+        {/* Right Column: Total Monetary Card + Dataset Metadata */}
+        <div className="xl:col-span-5 space-y-4">
+          <Card padding="p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-medium text-ink-muted">
+                Total Monetary Value
+              </span>
+              <span className="w-2 h-2 rounded-full bg-cobalt shrink-0" aria-hidden="true" />
+            </div>
+            <div className="mt-2 font-kpi text-[34px] text-cobalt tabular leading-none">
+              {formatGBP(activeAnalysis.totalMonetary)}
+            </div>
+            <div className="mt-4 pt-3.5 border-t border-line grid grid-cols-2 gap-4 tabular">
+              <div>
+                <div className="text-[11.5px] text-ink-muted">
+                  Jumlah Pelanggan
+                </div>
+                <div className="font-kpi text-[20px] text-ink mt-0.5">
+                  {formatNumber(activeAnalysis.customerCount)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11.5px] text-ink-muted">Invoice Unik</div>
+                <div className="font-kpi text-[20px] text-ink mt-0.5">
+                  {formatNumber(activeAnalysis.uniqueInvoices)}
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          <Card padding="p-5 space-y-2.5 text-[13px]">
+            <h3 className="font-display text-[15px] font-bold text-ink mb-2">
+              Metadata Dataset
             </h3>
-
-            {/* Score 96 / 100 (Figma 54:6249) */}
-            <div className="text-center my-6">
-              <span className="text-4xl font-bold text-slate-900 tracking-tight">
-                96
-              </span>
-              <span className="text-sm font-normal text-slate-400 ml-1.5">
-                / 100
+            <div className="flex justify-between gap-3">
+              <span className="text-ink-muted">Periode dataset</span>
+              <span className="text-ink font-medium text-right">
+                {activeAnalysis.period}
               </span>
             </div>
-
-            {/* Progress Bar (Figma 54:6252) */}
-            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-emerald-600 rounded-full transition-all duration-500"
-                style={{ width: '96%' }}
-              />
+            <div className="flex justify-between gap-3">
+              <span className="text-ink-muted">Tanggal referensi RFM</span>
+              <span className="text-ink text-right">
+                {activeAnalysis.referenceDate}
+              </span>
             </div>
-
-            {/* Quality Checklist Items (Figma 54:6254) */}
-            <div className="divide-y divide-slate-100 mt-5 border-t border-slate-100">
-              <div className="py-2.5 flex items-center gap-2.5 text-xs text-emerald-800 font-medium">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Tidak ada ID pelanggan duplikat</span>
-              </div>
-
-              <div className="py-2.5 flex items-center gap-2.5 text-xs text-emerald-800 font-medium">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Format tanggal konsisten</span>
-              </div>
-
-              <div className="py-2.5 flex items-center gap-2.5 text-xs text-amber-800 font-medium">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>24 nilai pesanan perlu ditinjau</span>
-              </div>
+            <div className="flex justify-between gap-3">
+              <span className="text-ink-muted">Outlier Monetary (IQR)</span>
+              <span className="text-tangerine-dark font-medium tabular text-right">
+                {formatNumber(monetary.outliers)} pelanggan
+              </span>
             </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ── Section 3: Profil Kolom Table Card (Figma 54:6277) ── */}
-      <div className="bg-white border border-border-subtle rounded-xl shadow-xs overflow-hidden">
-        <div className="p-5 sm:px-6 sm:py-4 border-b border-border-subtle">
-          <h3 className="text-[15px] font-semibold text-slate-900">
-            Profil Kolom
-          </h3>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Skema dan kelengkapan yang terdeteksi pada setiap kolom
-          </p>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-surface-ground border-b border-border-subtle text-[11px] font-semibold text-slate-500">
-                <th className="py-3 px-6">Kolom</th>
-                <th className="py-3 px-5">Tipe terdeteksi</th>
-                <th className="py-3 px-5">Kelengkapan</th>
-                <th className="py-3 px-5">Nilai unik</th>
-                <th className="py-3 px-6">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle text-xs">
-              {COLUMN_PROFILES.map((row) => (
-                <tr key={row.col} className="hover:bg-slate-50/70 transition-colors">
-                  {/* Kolom */}
-                  <td className="py-3.5 px-6 font-mono font-semibold text-slate-900">
-                    {row.col}
-                  </td>
-
-                  {/* Tipe terdeteksi */}
-                  <td className="py-3.5 px-5 text-slate-600">
-                    {row.type}
-                  </td>
-
-                  {/* Kelengkapan */}
-                  <td className="py-3.5 px-5 font-mono text-slate-700">
-                    {row.completeness}
-                  </td>
-
-                  {/* Nilai unik */}
-                  <td className="py-3.5 px-5 font-mono text-slate-700">
-                    {row.unique}
-                  </td>
-
-                  {/* Status Badge */}
-                  <td className="py-3.5 px-6">
-                    {row.statusVariant === 'success' ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200/60">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-                        {row.status}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200/60">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-600" />
-                        {row.status}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          </Card>
         </div>
       </div>
     </div>
