@@ -1,4 +1,4 @@
-import { formatDecimal, formatGBP, formatNumber } from '../data/mockAnalyses';
+import { formatDecimal, formatGBP, formatNumber } from './format';
 
 function resolveSegmentRole(cluster) {
   const name = (cluster?.segment || '').toLowerCase();
@@ -19,11 +19,8 @@ function resolveSegmentRole(cluster) {
 export function buildSegmentActionDetails(cluster) {
   const role = resolveSegmentRole(cluster);
   const { recency, frequency, monetary } = cluster.center;
-  const hasScore =
-    cluster.avgScore !== null && cluster.avgScore !== undefined;
-  const scorePhrase = hasScore
-    ? ` dengan skor loyalitas ${formatDecimal(cluster.avgScore, 1)}`
-    : '';
+  const hasScore = cluster.avgScore !== null && cluster.avgScore !== undefined;
+  const scorePhrase = hasScore ? ` dengan skor loyalitas ${formatDecimal(cluster.avgScore, 1)}` : '';
 
   if (role === 'high-value') {
     return {
@@ -42,7 +39,7 @@ export function buildSegmentActionDetails(cluster) {
     return {
       role,
       objective: 'Dorong pembelian berulang.',
-      rationale: `Transaksi rutin (${formatDecimal(frequency, 1)} invoice, jarak ${recency} hari)${scorePhrase}.`,
+      rationale: `Transaksi rutin (${formatDecimal(frequency, 1)} invoice, jarak ${formatDecimal(recency, 0)} hari)${scorePhrase}.`,
       actions: [
         'Rekomendasi produk komplementer sesuai riwayat belanja.',
         'Pengingat pembelian ulang berkala.',
@@ -55,7 +52,7 @@ export function buildSegmentActionDetails(cluster) {
     return {
       role,
       objective: 'Reaktivasi pelanggan.',
-      rationale: `Jarak transaksi terpanjang (${recency} hari) dan frekuensi rendah (${formatDecimal(frequency, 1)} invoice)${scorePhrase}.`,
+      rationale: `Jarak transaksi terpanjang (${formatDecimal(recency, 0)} hari) dan frekuensi rendah (${formatDecimal(frequency, 1)} invoice)${scorePhrase}.`,
       actions: [
         'Kampanye reaktivasi bertahap dengan pesan pengingat.',
         'Penawaran pembelian kembali yang ringan.',
@@ -67,13 +64,38 @@ export function buildSegmentActionDetails(cluster) {
   return {
     role,
     objective: 'Tingkatkan keterlibatan pelanggan.',
-    rationale: `Jeda antar-transaksi ${recency} hari dengan frekuensi ${formatDecimal(frequency, 1)} invoice${scorePhrase}.`,
+    rationale: `Jeda antar-transaksi ${formatDecimal(recency, 0)} hari dengan frekuensi ${formatDecimal(frequency, 1)} invoice${scorePhrase}.`,
     actions: [
       'Penawaran paket bundling untuk meningkatkan nilai transaksi.',
       'Kampanye musiman pada periode belanja ramai.',
       'Pengingat produk relevan berbasis kategori favorit.',
     ],
   };
+}
+
+/**
+ * Agregasi rekomendasi nyata backend (`recommended_action`) per kode segmen dari data pelanggan lengkap.
+ */
+export function buildBackendRecommendationsBySegment(customers = [], clusters = []) {
+  const grouped = new Map();
+  clusters.forEach((cl) => grouped.set(cl.code, new Map()));
+
+  customers.forEach((customer) => {
+    const cl = clusters[customer.domIdx];
+    const action = customer.rec?.trim();
+    if (!cl || !action) return;
+    const actionCounts = grouped.get(cl.code);
+    actionCounts.set(action, (actionCounts.get(action) || 0) + 1);
+  });
+
+  return Object.fromEntries(
+    clusters.map((cl) => {
+      const entries = [...(grouped.get(cl.code)?.entries() || [])]
+        .map(([action, count]) => ({ action, customers: count }))
+        .sort((a, b) => b.customers - a.customers);
+      return [cl.code, entries];
+    })
+  );
 }
 
 export function buildCustomerInsightsModel(analysis) {
@@ -125,7 +147,7 @@ export function buildCustomerInsightsModel(analysis) {
   if (!reactivationTarget) {
     summaryText = `Segmen ${largest.segment} merupakan kelompok terbesar (${largestPct}% dari ${formatNumber(total)} pelanggan). Segmen ${highestValue.segment} mencatat nilai belanja tertinggi untuk diprioritaskan pada strategi retensi.`;
   } else if (largest.code === reactivationTarget.code) {
-    summaryText = `Segmen ${largest.segment} merupakan kelompok terbesar (${largestPct}%) dengan jarak transaksi terpanjang (${largest.center.recency} hari) sehingga relevan untuk strategi reaktivasi.`;
+    summaryText = `Segmen ${largest.segment} merupakan kelompok terbesar (${largestPct}%) dengan jarak transaksi terpanjang (${formatDecimal(largest.center.recency, 0)} hari) sehingga relevan untuk strategi reaktivasi.`;
   } else {
     summaryText = `Segmen ${largest.segment} merupakan kelompok terbesar (${largestPct}%). Pelanggan ${reactivationTarget.segment} dapat menjadi sasaran strategi reaktivasi.`;
   }

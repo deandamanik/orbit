@@ -78,10 +78,16 @@ export function AnalysisProvider({ children }) {
   const listRequestRef = useRef(0);
   const detailRequestRef = useRef(0);
   const ownerKeyRef = useRef(currentUserKey);
+  const activeAnalysisIdRef = useRef(activeAnalysisId);
+  const runInFlightRef = useRef(false);
 
   useEffect(() => {
     ownerKeyRef.current = currentUserKey;
   }, [currentUserKey]);
+
+  useEffect(() => {
+    activeAnalysisIdRef.current = activeAnalysisId;
+  }, [activeAnalysisId]);
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
 
@@ -240,21 +246,6 @@ export function AnalysisProvider({ children }) {
     loadAnalysisDetail(activeAnalysisId);
   }, [activeAnalysisId, loadAnalysisDetail]);
 
-  /** Kompatibilitas untuk halaman kontributor yang memperbarui status/config lokal secara inkremental. */
-  const updateAnalysis = useCallback((analysisId, updater) => {
-    setState((prev) => {
-      const apply = (item) =>
-        typeof updater === 'function' ? updater(item) : { ...item, ...updater };
-      return {
-        ...prev,
-        summaries: prev.summaries.map((item) => (item.id === analysisId ? apply(item) : item)),
-        details: prev.details[analysisId]
-          ? { ...prev.details, [analysisId]: apply(prev.details[analysisId]) }
-          : prev.details,
-      };
-    });
-  }, []);
-
   const uploadDataset = useCallback(
     async ({ file, inputType, onProgress, signal }) => {
       const upload = inputType === 'rfm' ? analysesApi.importRfm : analysesApi.uploadTransactions;
@@ -267,34 +258,113 @@ export function AnalysisProvider({ children }) {
   );
 
   const runModel = useCallback(
-    async (analysisId, { c, m }) => {
+    async (analysisId, { c, m, seed = 42 } = {}) => {
+      if (runInFlightRef.current) {
+        throw new Error('Pemodelan sedang berjalan. Tunggu hingga selesai.');
+      }
+      const owner = ownerKeyRef.current;
+      if (!owner || !analysisId) return null;
+
+      runInFlightRef.current = true;
       setState((prev) => ({ ...prev, runState: { id: analysisId, error: '' } }));
+
       try {
-        await analysesApi.run(analysisId, { c, m });
-        setState((prev) => {
-          const nextDetails = { ...prev.details };
-          delete nextDetails[analysisId];
-          return { ...prev, details: nextDetails };
-        });
-        await refreshAnalyses();
-        const record = await loadAnalysisDetail(analysisId);
-        setState((prev) => ({ ...prev, runState: { id: null, error: '' } }));
-        return record;
+        await analysesApi.run(analysisId, { c, m, seed });
       } catch (err) {
+        runInFlightRef.current = false;
+        if (ownerKeyRef.current !== owner) return null;
         setState((prev) => ({
           ...prev,
-          runState: { id: null, error: err.message, failedId: analysisId },
+          runState: { id: null, error: err.message || 'Model gagal dijalankan.', failedId: analysisId },
         }));
         throw err;
       }
+
+      if (ownerKeyRef.current !== owner) {
+        runInFlightRef.current = false;
+        return null;
+      }
+
+      try {
+        const [items, parts] = await Promise.all([
+          analysesApi.list().then((rows) => rows.map(toAnalysisSummary)),
+          fetchAnalysisParts(analysisId),
+        ]);
+        if (ownerKeyRef.current !== owner) return null;
+
+        let nextRecord = null;
+        setState((prev) => {
+          const base =
+            items.find((s) => s.id === analysisId) ||
+            prev.summaries.find((s) => s.id === analysisId) ||
+            toAnalysisSummary({
+              analysis_id: analysisId,
+              filename: parts.overview.filename,
+              created_at: parts.overview.created_at,
+              source: parts.overview.source,
+              raw_rows: parts.overview.raw_rows,
+              clean_rows: parts.overview.clean_rows,
+              model_status: parts.overview.model_status,
+            });
+          nextRecord = buildAnalysisRecord(base, parts);
+          return {
+            ...prev,
+            ownerKey: owner,
+            summaries: items,
+            details: { ...(prev.ownerKey === owner ? prev.details : {}), [analysisId]: nextRecord },
+            listStatus: 'ready',
+            listError: '',
+            listLoadedOnce: true,
+            detailState:
+              activeAnalysisIdRef.current === analysisId || prev.detailState.id === analysisId
+                ? { id: analysisId, status: 'ready', error: '' }
+                : prev.detailState,
+            runState: { id: null, error: '' },
+          };
+        });
+        return nextRecord;
+      } catch (refreshErr) {
+        if (ownerKeyRef.current !== owner) return null;
+        setState((prev) => {
+          const nextDetails = { ...(prev.ownerKey === owner ? prev.details : {}) };
+          delete nextDetails[analysisId];
+          return {
+            ...prev,
+            summaries: prev.summaries.map((s) =>
+              s.id === analysisId
+                ? { ...s, modelStatus: 'completed', config: { ...s.config, c: c ?? s.config?.c } }
+                : s
+            ),
+            details: nextDetails,
+            detailState:
+              activeAnalysisIdRef.current === analysisId
+                ? {
+                    id: analysisId,
+                    status: 'error',
+                    error: `Model selesai dijalankan, tetapi gagal memuat hasil terbaru: ${refreshErr.message}`,
+                  }
+                : prev.detailState,
+            runState: { id: null, error: '' },
+          };
+        });
+        return { refreshError: refreshErr.message };
+      } finally {
+        runInFlightRef.current = false;
+      }
     },
-    [refreshAnalyses, loadAnalysisDetail]
+    []
   );
 
   const exportAnalysis = useCallback(async (analysisId, format) => {
     const { blob, filename } = await analysesApi.exportFile(analysisId, format);
-    downloadBlob(blob, filename);
-    return filename;
+    const ext = format ? String(format).toLowerCase() : '';
+    const hasExt = /\.[a-z0-9]+$/i.test(filename || '');
+    const safeName =
+      hasExt && filename !== 'orbit-export'
+        ? filename
+        : `orbit_${analysisId}${ext ? `.${ext}` : ''}`;
+    downloadBlob(blob, safeName);
+    return safeName;
   }, []);
 
   const currentRunState = useMemo(
@@ -358,7 +428,6 @@ export function AnalysisProvider({ children }) {
       refreshAnalyses: handleRetryList,
       retryActiveDetail,
       selectAnalysis,
-      updateAnalysis,
       uploadDataset,
       runModel,
       exportAnalysis,
@@ -383,7 +452,6 @@ export function AnalysisProvider({ children }) {
       handleRetryList,
       retryActiveDetail,
       selectAnalysis,
-      updateAnalysis,
       uploadDataset,
       runModel,
       exportAnalysis,
