@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import logoOrbit from '../../assets/logo-orbit.svg';
 import { getHomeRouteForRole } from '../../lib/auth';
-import { formatAnalysisTitle, formatNumber } from '../../data/mockAnalyses';
+import { formatAnalysisTitle, formatNumber } from '../../lib/format';
 
 const WORKSPACE_ITEMS = [
   { label: 'Beranda', path: '/', icon: Home, end: true },

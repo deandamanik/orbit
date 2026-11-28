@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Outlet, useNavigate, useSearchParams } from 'react-router-dom';
+import { Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Info, X } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
 import { useAnalysis } from '../../context/useAnalysis';
+import { ErrorCard, LoadingCard } from '../feedback/LoadingState';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 
@@ -20,8 +21,21 @@ function readInitialCollapsed() {
 export default function DashboardLayout() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const { user, logout } = useAuth();
-  const { analyses, activeAnalysis, toastMessage, dismissToast } = useAnalysis();
+  const {
+    analyses,
+    activeAnalysis,
+    toastMessage,
+    dismissToast,
+    listStatus,
+    listError,
+    listLoadedOnce,
+    refreshAnalyses,
+    detailStatus,
+    detailError,
+    retryActiveDetail,
+  } = useAnalysis();
 
   const [collapsed, setCollapsed] = useState(readInitialCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -51,11 +65,50 @@ export default function DashboardLayout() {
       }
     : null;
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     setMobileOpen(false);
-    logout();
+    await logout();
     navigate('/login', { replace: true });
   };
+
+  const isAnalyst = shellUser.role === 'analyst';
+  const needsDetail =
+    isAnalyst &&
+    Boolean(activeAnalysis) &&
+    location.pathname.startsWith('/analysis/') &&
+    location.pathname !== '/analysis/prediction';
+
+  let content = <Outlet />;
+  if (isAnalyst && !listLoadedOnce) {
+    content =
+      listStatus === 'error' ? (
+        <ErrorCard
+          title="Gagal memuat workspace"
+          message={listError}
+          onRetry={() => refreshAnalyses().catch(() => {})}
+        />
+      ) : (
+        <LoadingCard
+          title="Memuat workspace..."
+          description="Mengambil daftar analisis dari server ORBIT."
+        />
+      );
+  } else if (needsDetail && detailStatus === 'loading') {
+    content = (
+      <LoadingCard
+        title="Memuat hasil analisis..."
+        description={`Mengambil data ${activeAnalysis.filename} dari server. Dataset besar membutuhkan beberapa detik.`}
+      />
+    );
+  } else if (needsDetail && detailStatus === 'error') {
+    content = (
+      <ErrorCard
+        title="Gagal memuat analisis"
+        message={detailError}
+        onRetry={retryActiveDetail}
+      />
+    );
+  }
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -105,7 +158,7 @@ export default function DashboardLayout() {
 
         <div className="flex-1 lg:overflow-y-auto">
           <main className="px-4 sm:px-6 lg:px-7 py-6 max-w-[1380px] w-full mx-auto">
-            <Outlet />
+            {content}
           </main>
         </div>
       </div>

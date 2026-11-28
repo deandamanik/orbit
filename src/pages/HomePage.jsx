@@ -7,7 +7,7 @@ import {
   getAnalysisActionLabel,
   getAnalysisTargetRoute,
   modelStatusLabel,
-} from '../data/mockAnalyses';
+} from '../lib/format';
 
 export default function HomePage() {
   const navigate = useNavigate();

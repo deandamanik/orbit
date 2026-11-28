@@ -3,7 +3,7 @@ import {
   formatGBP,
   formatNumber,
   getClusterColor,
-} from '../../data/mockAnalyses';
+} from '../../lib/format';
 
 function computeNiceMax(maxVal) {
   if (!maxVal || maxVal <= 0) return 10;
@@ -64,6 +64,7 @@ function buildSmoothPath(coords) {
 
 export function DistributionHistogramChart({
   labels = [],
+  axisLabels,
   data = [],
   color = '#3155E7',
   tint = '#EEF1FF',
@@ -178,14 +179,16 @@ export function DistributionHistogramChart({
                 stroke={isHovered ? color : 'transparent'}
                 strokeWidth={isHovered ? 1.5 : 0}
               />
-              <text
-                x={x + barW / 2}
-                y={height - 7}
-                textAnchor="middle"
-                className="fill-[#737782] text-[10.5px] tabular"
-              >
-                {labels[idx]}
-              </text>
+              {(slotW >= 30 || idx % 2 === 0) && (
+                <text
+                  x={x + barW / 2}
+                  y={height - 7}
+                  textAnchor="middle"
+                  className="fill-[#737782] text-[10.5px] tabular"
+                >
+                  {(axisLabels || labels)[idx]}
+                </text>
+              )}
             </g>
           );
         })}

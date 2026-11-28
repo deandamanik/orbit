@@ -2,7 +2,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Database } from 'lucide-react';
 import { Button, Card, EmptyState, PageHeader } from '../components/ui';
 import { useAnalysis } from '../context/useAnalysis';
-import { formatGBP, formatNumber } from '../data/mockAnalyses';
+import { formatDecimal, formatGBP, formatNumber } from '../lib/format';
 
 export default function DataOverviewPage() {
   const navigate = useNavigate();
@@ -33,7 +33,11 @@ export default function DataOverviewPage() {
   }
 
   const hasRaw =
-    activeAnalysis.rawRows !== null && activeAnalysis.cleanRows !== null;
+    activeAnalysis.rawRows !== null &&
+    activeAnalysis.rawRows !== undefined &&
+    activeAnalysis.cleanRows !== null &&
+    activeAnalysis.cleanRows !== undefined &&
+    activeAnalysis.rawRows > 0;
   const retention = hasRaw
     ? `${((activeAnalysis.cleanRows / activeAnalysis.rawRows) * 100)
         .toFixed(1)
@@ -73,12 +77,13 @@ export default function DataOverviewPage() {
       />
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        {/* Left Column: Cleaning Summary & RFM Feature Summary */}
         <div className="xl:col-span-7 space-y-5">
           <Card padding="p-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
               <h2 className="font-display text-[18px] font-bold text-ink">
-                {hasRaw ? 'Ringkasan Pembersihan Data' : 'Ringkasan Impor Data RFM'}
+                {activeAnalysis.inputType === 'raw'
+                  ? 'Ringkasan Pembersihan Data'
+                  : 'Ringkasan Impor Data RFM'}
               </h2>
               <span className="text-[12px] text-ink-muted tabular">
                 {hasRaw ? `Retensi: ${retention}` : 'Impor RFM langsung'}
@@ -106,7 +111,7 @@ export default function DataOverviewPage() {
               </div>
             </div>
 
-            {hasRaw && activeAnalysis.rawRows > 0 && (
+            {hasRaw && (
               <div className="pt-3.5 pb-1 space-y-1.5">
                 <div className="h-2 w-full rounded-full bg-canvas overflow-hidden flex gap-0.5">
                   <div
@@ -118,7 +123,7 @@ export default function DataOverviewPage() {
                   <div
                     className="h-full bg-tangerine rounded-r-full"
                     style={{
-                      width: `${((activeAnalysis.removedRows / activeAnalysis.rawRows) * 100).toFixed(1)}%`,
+                      width: `${(((activeAnalysis.removedRows ?? 0) / activeAnalysis.rawRows) * 100).toFixed(1)}%`,
                     }}
                   />
                 </div>
@@ -138,9 +143,9 @@ export default function DataOverviewPage() {
             {activeAnalysis.cleaningDetail ? (
               <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] tabular">
                 <div>
-                  <div className="text-ink-muted">CustomerID kosong</div>
+                  <div className="text-ink-muted">Kosong / tidak valid</div>
                   <div className="font-medium text-ink mt-0.5">
-                    {formatNumber(activeAnalysis.cleaningDetail.missingCustomerId)}
+                    {formatNumber(activeAnalysis.cleaningDetail.missingValues)}
                   </div>
                 </div>
                 <div>
@@ -162,9 +167,43 @@ export default function DataOverviewPage() {
                   </div>
                 </div>
               </div>
+            ) : activeAnalysis.importReport ? (
+              <div className="mt-4 space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] tabular">
+                  <div>
+                    <div className="text-ink-muted">Baris pada file</div>
+                    <div className="font-medium text-ink mt-0.5">
+                      {formatNumber(activeAnalysis.importReport.inputRows)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-ink-muted">Nilai kosong</div>
+                    <div className="font-medium text-ink mt-0.5">
+                      {formatNumber(activeAnalysis.importReport.removedMissing)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-ink-muted">Nilai tidak valid</div>
+                    <div className="font-medium text-ink mt-0.5">
+                      {formatNumber(activeAnalysis.importReport.removedInvalid)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-ink-muted">CustomerID duplikat</div>
+                    <div className="font-medium text-ink mt-0.5">
+                      {formatNumber(activeAnalysis.importReport.removedDuplicates)}
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[13px] text-ink-muted leading-relaxed">
+                  Statistik transaksi mentah tidak tersedia karena dataset diimpor dalam bentuk tabel RFM olahan.
+                </p>
+              </div>
             ) : (
               <p className="mt-4 text-[13px] text-ink-muted leading-relaxed">
-                Statistik transaksi mentah tidak tersedia karena dataset diimpor dalam bentuk tabel RFM olahan.
+                {activeAnalysis.inputType === 'raw'
+                  ? 'Rincian jumlah baris per tahap pembersihan belum tersedia untuk dataset ini.'
+                  : 'Statistik transaksi mentah tidak tersedia karena dataset diimpor dalam bentuk tabel RFM olahan.'}
               </p>
             )}
           </Card>
@@ -208,19 +247,19 @@ export default function DataOverviewPage() {
                     <td className="py-3 px-5 font-medium text-ink">
                       Recency (hari)
                     </td>
-                    <td className="py-3 px-3 text-right">{recency.min}</td>
-                    <td className="py-3 px-3 text-right">{recency.median}</td>
-                    <td className="py-3 px-3 text-right">{recency.mean}</td>
-                    <td className="py-3 px-5 text-right">{recency.max}</td>
+                    <td className="py-3 px-3 text-right">{formatNumber(recency.min)}</td>
+                    <td className="py-3 px-3 text-right">{formatNumber(recency.median)}</td>
+                    <td className="py-3 px-3 text-right">{formatDecimal(recency.mean, 1)}</td>
+                    <td className="py-3 px-5 text-right">{formatNumber(recency.max)}</td>
                   </tr>
                   <tr>
                     <td className="py-3 px-5 font-medium text-ink">
                       Frequency (invoice unik)
                     </td>
-                    <td className="py-3 px-3 text-right">{frequency.min}</td>
-                    <td className="py-3 px-3 text-right">{frequency.median}</td>
-                    <td className="py-3 px-3 text-right">{frequency.mean}</td>
-                    <td className="py-3 px-5 text-right">{frequency.max}</td>
+                    <td className="py-3 px-3 text-right">{formatNumber(frequency.min)}</td>
+                    <td className="py-3 px-3 text-right">{formatNumber(frequency.median)}</td>
+                    <td className="py-3 px-3 text-right">{formatDecimal(frequency.mean, 2)}</td>
+                    <td className="py-3 px-5 text-right">{formatNumber(frequency.max)}</td>
                   </tr>
                   <tr>
                     <td className="py-3 px-5 font-medium text-ink">
@@ -245,7 +284,6 @@ export default function DataOverviewPage() {
           </Card>
         </div>
 
-        {/* Right Column: Total Monetary Card + Dataset Metadata */}
         <div className="xl:col-span-5 space-y-4">
           <Card padding="p-5">
             <div className="flex items-center justify-between gap-2">
@@ -291,10 +329,27 @@ export default function DataOverviewPage() {
                 {activeAnalysis.referenceDate}
               </span>
             </div>
+            {activeAnalysis.averageOrderValue !== null &&
+              activeAnalysis.averageOrderValue !== undefined && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-ink-muted">Rata-rata nilai per invoice</span>
+                  <span className="text-ink tabular text-right">
+                    {formatGBP(activeAnalysis.averageOrderValue)}
+                  </span>
+                </div>
+              )}
+            <div className="flex justify-between gap-3">
+              <span className="text-ink-muted">Pelanggan belanja ulang (F &gt; 1)</span>
+              <span className="text-ink tabular text-right">
+                {activeAnalysis.repeatPurchaseRate != null
+                  ? `${formatDecimal(activeAnalysis.repeatPurchaseRate, 1)}%`
+                  : '—'}
+              </span>
+            </div>
             <div className="flex justify-between gap-3">
               <span className="text-ink-muted">Outlier Monetary (IQR)</span>
               <span className="text-tangerine-dark font-medium tabular text-right">
-                {formatNumber(monetary.outliers)} pelanggan
+                {monetary.outliers != null ? `${formatNumber(monetary.outliers)} pelanggan` : '—'}
               </span>
             </div>
           </Card>
