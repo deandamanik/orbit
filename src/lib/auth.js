@@ -1,44 +1,11 @@
 /**
- * Temporary client-side mock authentication store for frontend development.
- * Structured with async contracts so it can be replaced directly by
- * FastAPI JWT endpoints (/api/v1/auth/login, /register, /me, /logout).
- *
- * NOTE: Not a real security mechanism; strictly for frontend flow validation.
+ * Autentikasi dan manajemen pengguna ORBIT terhadap backend FastAPI (JWT).
  */
+import { authApi, usersApi } from './endpoints';
+import { formatDate } from './format';
 
-const SESSION_STORAGE_KEY = 'orbit_mock_auth_session_v1';
-const USERS_STORAGE_KEY = 'orbit_mock_auth_users_v1';
-
-const DEFAULT_MOCK_USERS = [
-  {
-    id: 1,
-    fullName: 'Admin ORBIT',
-    email: 'admin@orbit.id',
-    password: 'admin123',
-    role: 'admin',
-    isActive: true,
-    createdAt: '01 Nov 2026',
-  },
-  {
-    id: 2,
-    fullName: 'Tim Analis',
-    email: 'analyst@orbit.id',
-    password: 'orbit123',
-    role: 'analyst',
-    isActive: true,
-    createdAt: '02 Nov 2026',
-  },
-  {
-    id: 3,
-    fullName: 'Kadek Lestari',
-    email: 'lestari@orbit.id',
-    password: 'orbit123',
-    role: 'analyst',
-    isActive: false,
-    createdAt: '15 Nov 2026',
-  },
-];
-
+const SESSION_STORAGE_KEY = 'orbit_auth_session_v2';
+const LEGACY_STORAGE_KEYS = ['orbit_mock_auth_session_v1', 'orbit_mock_auth_users_v1'];
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function getInitials(fullName = '') {
@@ -52,35 +19,16 @@ export function getHomeRouteForRole(role) {
   return role === 'admin' ? '/admin/users' : '/';
 }
 
-function toPublicUser(record) {
+export function toPublicUser(apiUser) {
   return {
-    id: record.id,
-    fullName: record.fullName,
-    email: record.email,
-    role: record.role,
-    isActive: record.isActive,
-    createdAt: record.createdAt || '28 Nov 2026',
-    initials: getInitials(record.fullName),
+    id: apiUser.id,
+    fullName: apiUser.full_name,
+    email: apiUser.email,
+    role: apiUser.role,
+    isActive: apiUser.is_active,
+    createdAt: formatDate(apiUser.created_at),
+    initials: getInitials(apiUser.full_name),
   };
-}
-
-function readMockUsers() {
-  try {
-    const raw = window.localStorage.getItem(USERS_STORAGE_KEY);
-    if (!raw) return [...DEFAULT_MOCK_USERS];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : [...DEFAULT_MOCK_USERS];
-  } catch {
-    return [...DEFAULT_MOCK_USERS];
-  }
-}
-
-function saveMockUsers(users) {
-  try {
-    window.localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users));
-  } catch {
-    // Ignore restricted storage environments.
-  }
 }
 
 export function readStoredSession() {
@@ -88,14 +36,9 @@ export function readStoredSession() {
     const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed?.user?.email || !parsed?.user?.role) return null;
-    return {
-      ...parsed,
-      user: {
-        ...parsed.user,
-        initials: parsed.user.initials || getInitials(parsed.user.fullName),
-      },
-    };
+    if (!parsed?.accessToken || !parsed?.user?.role) return null;
+    if (parsed.expiresAt && parsed.expiresAt <= Date.now()) return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -105,157 +48,108 @@ export function saveStoredSession(session) {
   try {
     window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
   } catch {
-    // Ignore restricted storage environments.
+    // Abaikan bila storage dibatasi browser.
   }
 }
 
 export function clearStoredSession() {
   try {
     window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    LEGACY_STORAGE_KEYS.forEach((key) => window.localStorage.removeItem(key));
   } catch {
-    // Ignore restricted storage environments.
+    // Abaikan bila storage dibatasi browser.
   }
 }
 
-function delay(ms) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-export async function authenticateMockUser({ email, password }) {
-  await delay(260);
-
-  const normalizedEmail = (email || '').trim().toLowerCase();
-  const rawPassword = password || '';
-
-  if (!normalizedEmail || !EMAIL_PATTERN.test(normalizedEmail)) {
+function validateEmail(email) {
+  const normalized = (email || '').trim().toLowerCase();
+  if (!normalized || !EMAIL_PATTERN.test(normalized)) {
     throw new Error('Masukkan alamat email yang valid.');
   }
-  if (rawPassword.length < 4) {
-    throw new Error('Kata sandi minimal terdiri dari 4 karakter.');
-  }
+  return normalized;
+}
 
-  const users = readMockUsers();
-  const found = users.find((u) => u.email.toLowerCase() === normalizedEmail);
+export async function loginWithPassword({ email, password }) {
+  const normalizedEmail = validateEmail(email);
+  if (!password) throw new Error('Kata sandi wajib diisi.');
 
-  if (!found) {
-    throw new Error('Akun tidak ditemukan. Gunakan analyst@orbit.id atau admin@orbit.id.');
-  }
-  if (!found.isActive) {
-    throw new Error('Akun ini berstatus nonaktif. Hubungi Administrator.');
-  }
-  if (found.password !== rawPassword) {
-    throw new Error('Kata sandi yang dimasukkan tidak sesuai.');
-  }
-
-  const session = {
-    accessToken: `mock-token-${found.role}-${found.id}`,
-    user: toPublicUser(found),
+  const data = await authApi.login(normalizedEmail, password);
+  return {
+    accessToken: data.access_token,
+    expiresAt: Date.now() + data.expires_in * 1000,
+    user: toPublicUser(data.user),
   };
-  saveStoredSession(session);
-  return session;
 }
 
-export async function registerMockAnalyst({ fullName, email, password }) {
-  await delay(300);
-
+export async function registerAnalyst({ fullName, email, password }) {
   const trimmedName = (fullName || '').trim();
-  const normalizedEmail = (email || '').trim().toLowerCase();
-  const rawPassword = password || '';
-
-  if (trimmedName.length < 2) {
-    throw new Error('Masukkan nama lengkap minimal 2 karakter.');
-  }
-  if (!normalizedEmail || !EMAIL_PATTERN.test(normalizedEmail)) {
-    throw new Error('Masukkan alamat email yang valid.');
-  }
-  if (rawPassword.length < 8) {
+  if (trimmedName.length < 2) throw new Error('Masukkan nama lengkap minimal 2 karakter.');
+  const normalizedEmail = validateEmail(email);
+  if ((password || '').length < 8) {
     throw new Error('Kata sandi minimal terdiri dari 8 karakter.');
   }
 
-  const users = readMockUsers();
-  if (users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
-    throw new Error('Email sudah terdaftar. Silakan masuk menggunakan akun tersebut.');
-  }
-
-  const created = {
-    id: Date.now(),
+  const created = await authApi.register({
     fullName: trimmedName,
     email: normalizedEmail,
-    password: rawPassword,
-    role: 'analyst',
-    isActive: true,
-    createdAt: '28 Nov 2026',
-  };
-
-  saveMockUsers([...users, created]);
+    password,
+  });
   return toPublicUser(created);
 }
 
-export function readManagedUsers() {
-  return readMockUsers().map(toPublicUser);
+export async function fetchCurrentUser(signal) {
+  return toPublicUser(await authApi.me(signal));
 }
 
-export function saveManagedUser({ id, fullName, email, role, isActive, currentUserId }) {
+export async function fetchManagedUsers() {
+  return (await usersApi.list()).map(toPublicUser);
+}
+
+export async function createManagedUser({ fullName, email, password, role, isActive }) {
   const trimmedName = (fullName || '').trim();
-  const normalizedEmail = (email || '').trim().toLowerCase();
+  if (trimmedName.length < 2) throw new Error('Nama lengkap minimal terdiri dari 2 karakter.');
+  const normalizedEmail = validateEmail(email);
+  if ((password || '').length < 8) throw new Error('Kata sandi awal minimal 8 karakter.');
 
-  if (trimmedName.length < 2) {
-    throw new Error('Nama lengkap minimal terdiri dari 2 karakter.');
-  }
-  if (!normalizedEmail || !EMAIL_PATTERN.test(normalizedEmail)) {
-    throw new Error('Masukkan alamat email yang valid.');
-  }
+  const createdRaw = await usersApi.create({
+    fullName: trimmedName,
+    email: normalizedEmail,
+    password,
+    role,
+  });
+  const createdUser = toPublicUser(createdRaw);
 
-  const users = readMockUsers();
-  const duplicate = users.find(
-    (u) => u.email.toLowerCase() === normalizedEmail && u.id !== id
-  );
-  if (duplicate) {
-    throw new Error('Email sudah digunakan oleh akun lain.');
-  }
-
-  if (id && currentUserId && id === currentUserId) {
-    if (role !== 'admin') {
-      throw new Error('Admin tidak dapat menurunkan peran akun sendiri.');
-    }
-    if (!isActive) {
-      throw new Error('Admin tidak dapat menonaktifkan akun sendiri.');
+  if (isActive === false) {
+    try {
+      const patchedRaw = await usersApi.update(createdRaw.id, { is_active: false });
+      return { user: toPublicUser(patchedRaw), partialWarning: '' };
+    } catch (err) {
+      return {
+        user: createdUser,
+        partialWarning: `Akun ${createdUser.email} berhasil dibuat, tetapi gagal dinonaktifkan: ${err.message}`,
+      };
     }
   }
 
-  let nextUsers;
-  if (id) {
-    nextUsers = users.map((u) =>
-      u.id === id
-        ? {
-            ...u,
-            fullName: trimmedName,
-            role,
-            isActive: Boolean(isActive),
-          }
-        : u
-    );
-  } else {
-    nextUsers = [
-      ...users,
-      {
-        id: Date.now(),
-        fullName: trimmedName,
-        email: normalizedEmail,
-        password: role === 'admin' ? 'admin123' : 'orbit123',
-        role: role === 'admin' ? 'admin' : 'analyst',
-        isActive: Boolean(isActive),
-        createdAt: '28 Nov 2026',
-      },
-    ];
-  }
-
-  saveMockUsers(nextUsers);
-  return nextUsers.map(toPublicUser);
+  return { user: createdUser, partialWarning: '' };
 }
 
-export function deleteManagedUser(userId) {
-  const nextUsers = readMockUsers().filter((u) => u.id !== userId);
-  saveMockUsers(nextUsers);
-  return nextUsers.map(toPublicUser);
+export async function updateManagedUser(original, { fullName, role, isActive, password }) {
+  const patch = {};
+  const trimmedName = (fullName || '').trim();
+  if (trimmedName.length < 2) throw new Error('Nama lengkap minimal terdiri dari 2 karakter.');
+  if (trimmedName !== original.fullName) patch.full_name = trimmedName;
+  if (role !== original.role) patch.role = role;
+  if (isActive !== original.isActive) patch.is_active = isActive;
+  if (password) {
+    if (password.length < 8) throw new Error('Kata sandi baru minimal 8 karakter.');
+    patch.password = password;
+  }
+
+  if (Object.keys(patch).length === 0) return original;
+  return toPublicUser(await usersApi.update(original.id, patch));
+}
+
+export async function deleteManagedUser(userId) {
+  await usersApi.remove(userId);
 }
