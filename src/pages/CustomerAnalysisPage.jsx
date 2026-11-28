@@ -363,12 +363,12 @@ export default function CustomerAnalysisPage() {
     setDrawerOpen(true);
   };
 
-  const handleExportCsv = async () => {
+  const handleExport = async (format) => {
     try {
-      await downloadAnalysisExport(analysisId, 'csv', token);
-      showToast('Ekspor CSV berhasil diunduh.');
+      await downloadAnalysisExport(analysisId, format, token);
+      showToast(`Ekspor ${format.toUpperCase()} berhasil diunduh.`);
     } catch (error) {
-      showToast(`Gagal mengekspor CSV: ${error.message}`);
+      showToast(`Gagal mengekspor ${format.toUpperCase()}: ${error.message}`);
     }
   };
 
@@ -403,10 +403,28 @@ export default function CustomerAnalysisPage() {
               pill
               size="md"
               icon={Download}
-              onClick={handleExportCsv}
+              onClick={() => handleExport('csv')}
               className="text-[13px] px-4 py-2 h-auto"
             >
               Export CSV
+            </Button>
+            <Button
+              variant="outline"
+              pill
+              size="md"
+              onClick={() => handleExport('xlsx')}
+              className="text-[13px] px-4 py-2 h-auto"
+            >
+              Export XLSX
+            </Button>
+            <Button
+              variant="outline"
+              pill
+              size="md"
+              onClick={() => handleExport('pdf')}
+              className="text-[13px] px-4 py-2 h-auto"
+            >
+              Export PDF
             </Button>
           </div>
         }
