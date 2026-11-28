@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, UserPlus, X } from 'lucide-react';
+import { RotateCcw, Search, UserPlus, X } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -12,41 +12,68 @@ import {
 import { useAuth } from '../context/useAuth';
 import { useAnalysis } from '../context/useAnalysis';
 import {
+  createManagedUser,
   deleteManagedUser,
-  readManagedUsers,
-  saveManagedUser,
+  fetchManagedUsers,
+  updateManagedUser,
 } from '../lib/auth';
 
 export default function AdminUserManagementPage() {
   const { user: currentUser } = useAuth();
   const { showToast } = useAnalysis();
-  const [users, setUsers] = useState(readManagedUsers);
+  const [users, setUsers] = useState([]);
+  const [loadState, setLoadState] = useState({ status: 'loading', error: '' });
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
 
-  // Add / Edit modal state
   const [formModalOpen, setFormModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [formName, setFormName] = useState('');
   const [formEmail, setFormEmail] = useState('');
   const [formRole, setFormRole] = useState('analyst');
   const [formActive, setFormActive] = useState('true');
+  const [formPassword, setFormPassword] = useState('');
   const [formError, setFormError] = useState('');
 
-  // Delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState(null);
+
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    fetchManagedUsers()
+      .then((list) => {
+        if (cancelled) return;
+        setUsers(list);
+        setLoadState({ status: 'ready', error: '' });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLoadState({ status: 'error', error: err.message || 'Gagal memuat daftar pengguna.' });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
+  const loadUsers = useCallback(() => {
+    setLoadState({ status: 'loading', error: '' });
+    setReloadKey((key) => key + 1);
+  }, []);
 
   useEffect(() => {
     if (!formModalOpen && !deleteTarget) return undefined;
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !saving && !deleting) {
         setFormModalOpen(false);
         setDeleteTarget(null);
       }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [formModalOpen, deleteTarget]);
+  }, [formModalOpen, deleteTarget, saving, deleting]);
 
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -71,6 +98,7 @@ export default function AdminUserManagementPage() {
     setFormEmail('');
     setFormRole('analyst');
     setFormActive('true');
+    setFormPassword('');
     setFormError('');
     setFormModalOpen(true);
   };
@@ -81,44 +109,57 @@ export default function AdminUserManagementPage() {
     setFormEmail(target.email);
     setFormRole(target.role);
     setFormActive(target.isActive ? 'true' : 'false');
+    setFormPassword('');
     setFormError('');
     setFormModalOpen(true);
   };
 
-  const isEditingSelf =
-    Boolean(editingUser) &&
-    currentUser?.email?.toLowerCase() === editingUser.email.toLowerCase();
+  const isEditingSelf = Boolean(editingUser) && editingUser.id === currentUser?.id;
 
-  const handleSaveUser = (event) => {
+  const handleSaveUser = async (event) => {
     event.preventDefault();
     setFormError('');
+    setSaving(true);
+    const payload = {
+      fullName: formName,
+      email: formEmail,
+      role: formRole,
+      isActive: formActive === 'true',
+      password: formPassword,
+    };
     try {
-      const nextUsers = saveManagedUser({
-        id: editingUser?.id || null,
-        fullName: formName,
-        email: formEmail,
-        role: formRole,
-        isActive: formActive === 'true',
-        currentUserId: currentUser?.id,
-      });
-      setUsers(nextUsers);
+      if (editingUser) {
+        const updated = await updateManagedUser(editingUser, payload);
+        setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+        showToast(`Perubahan akun ${updated.email} berhasil disimpan.`);
+      } else {
+        const { user: created, partialWarning } = await createManagedUser(payload);
+        setUsers((prev) => [...prev, created]);
+        showToast(
+          partialWarning || `Pengguna baru ${created.email} berhasil ditambahkan.`
+        );
+      }
       setFormModalOpen(false);
-      showToast(
-        editingUser
-          ? `Perubahan akun ${formEmail.trim().toLowerCase()} berhasil disimpan.`
-          : `Pengguna baru ${formEmail.trim().toLowerCase()} berhasil ditambahkan.`
-      );
     } catch (err) {
       setFormError(err.message || 'Gagal menyimpan pengguna.');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
-    const nextUsers = deleteManagedUser(deleteTarget.id);
-    setUsers(nextUsers);
-    showToast(`Akun ${deleteTarget.email} telah dihapus.`);
-    setDeleteTarget(null);
+    setDeleting(true);
+    try {
+      await deleteManagedUser(deleteTarget.id);
+      setUsers((prev) => prev.filter((u) => u.id !== deleteTarget.id));
+      showToast(`Akun ${deleteTarget.email} telah dihapus.`);
+      setDeleteTarget(null);
+    } catch (err) {
+      showToast(err.message || 'Gagal menghapus akun.');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -141,7 +182,6 @@ export default function AdminUserManagementPage() {
       />
 
       <Card padding="p-0">
-        {/* Search & Role Filter */}
         <div className="p-4 border-b border-line flex flex-wrap items-center justify-between gap-3">
           <div className="relative w-full sm:w-64">
             <Search
@@ -173,7 +213,6 @@ export default function AdminUserManagementPage() {
           />
         </div>
 
-        {/* User Table */}
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-[13.5px]">
             <thead>
@@ -199,7 +238,28 @@ export default function AdminUserManagementPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {filteredUsers.length === 0 ? (
+              {loadState.status === 'loading' ? (
+                <tr>
+                  <td colSpan={6} className="py-8 px-5 text-center text-ink-muted">
+                    Memuat daftar pengguna...
+                  </td>
+                </tr>
+              ) : loadState.status === 'error' ? (
+                <tr>
+                  <td colSpan={6} className="py-8 px-5 text-center">
+                    <p className="text-[13px] text-red-700">{loadState.error}</p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      icon={RotateCcw}
+                      onClick={loadUsers}
+                      className="mt-3"
+                    >
+                      Coba lagi
+                    </Button>
+                  </td>
+                </tr>
+              ) : filteredUsers.length === 0 ? (
                 <tr>
                   <td
                     colSpan={6}
@@ -210,8 +270,7 @@ export default function AdminUserManagementPage() {
                 </tr>
               ) : (
                 filteredUsers.map((u) => {
-                  const isSelf =
-                    currentUser?.email?.toLowerCase() === u.email.toLowerCase();
+                  const isSelf = u.id === currentUser?.id;
 
                   return (
                     <tr
@@ -220,6 +279,11 @@ export default function AdminUserManagementPage() {
                     >
                       <td className="py-3 px-5 font-medium text-ink">
                         {u.fullName}
+                        {isSelf && (
+                          <span className="ml-1.5 text-[11px] text-cobalt font-medium">
+                            (Anda)
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-ink-muted">{u.email}</td>
                       <td className="py-3 px-4">
@@ -270,7 +334,6 @@ export default function AdminUserManagementPage() {
         </div>
       </Card>
 
-      {/* Add / Edit User Modal */}
       {formModalOpen &&
         createPortal(
           <div
@@ -281,7 +344,9 @@ export default function AdminUserManagementPage() {
           >
             <div
               className="fixed inset-0"
-              onClick={() => setFormModalOpen(false)}
+              onClick={() => {
+                if (!saving) setFormModalOpen(false);
+              }}
               aria-hidden="true"
             />
             <div className="relative z-10 bg-surface border border-line rounded-2xl w-full max-w-md p-6 shadow-dropdown">
@@ -291,9 +356,10 @@ export default function AdminUserManagementPage() {
                 </h2>
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => setFormModalOpen(false)}
                   aria-label="Tutup modal"
-                  className="p-1 rounded text-ink-muted hover:text-ink hover:bg-canvas cursor-pointer"
+                  className="p-1 rounded text-ink-muted hover:text-ink hover:bg-canvas cursor-pointer disabled:opacity-40"
                 >
                   <X className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -331,6 +397,22 @@ export default function AdminUserManagementPage() {
                   required
                 />
 
+                <Input
+                  id="admin-user-password"
+                  label={editingUser ? 'Kata Sandi Baru (opsional)' : 'Kata Sandi Awal'}
+                  type="password"
+                  autoComplete="new-password"
+                  value={formPassword}
+                  onChange={(e) => setFormPassword(e.target.value)}
+                  placeholder={editingUser ? 'Kosongkan jika tidak diganti' : 'Minimal 8 karakter'}
+                  helperText={
+                    editingUser
+                      ? 'Mengganti kata sandi, peran, atau status akan mengeluarkan pengguna dari semua sesi.'
+                      : 'Bagikan kata sandi ini ke pengguna secara langsung.'
+                  }
+                  required={!editingUser}
+                />
+
                 <div className="grid grid-cols-2 gap-3">
                   <Select
                     id="admin-user-role"
@@ -361,11 +443,12 @@ export default function AdminUserManagementPage() {
                   <Button
                     variant="outline"
                     size="sm"
+                    disabled={saving}
                     onClick={() => setFormModalOpen(false)}
                   >
                     Batal
                   </Button>
-                  <Button type="submit" variant="primary" size="sm">
+                  <Button type="submit" variant="primary" size="sm" loading={saving}>
                     Simpan
                   </Button>
                 </div>
@@ -375,7 +458,6 @@ export default function AdminUserManagementPage() {
           document.body
         )}
 
-      {/* Delete Confirmation Modal */}
       {deleteTarget &&
         createPortal(
           <div
@@ -386,7 +468,9 @@ export default function AdminUserManagementPage() {
           >
             <div
               className="fixed inset-0"
-              onClick={() => setDeleteTarget(null)}
+              onClick={() => {
+                if (!deleting) setDeleteTarget(null);
+              }}
               aria-hidden="true"
             />
             <div className="relative z-10 bg-surface border border-line rounded-2xl w-full max-w-md p-6 shadow-dropdown">
@@ -396,9 +480,10 @@ export default function AdminUserManagementPage() {
                 </h2>
                 <button
                   type="button"
+                  disabled={deleting}
                   onClick={() => setDeleteTarget(null)}
                   aria-label="Tutup modal"
-                  className="p-1 rounded text-ink-muted hover:text-ink hover:bg-canvas cursor-pointer"
+                  className="p-1 rounded text-ink-muted hover:text-ink hover:bg-canvas cursor-pointer disabled:opacity-40"
                 >
                   <X className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -414,6 +499,7 @@ export default function AdminUserManagementPage() {
                 <Button
                   variant="outline"
                   size="sm"
+                  disabled={deleting}
                   onClick={() => setDeleteTarget(null)}
                 >
                   Batal
@@ -422,6 +508,7 @@ export default function AdminUserManagementPage() {
                   variant="danger"
                   size="sm"
                   onClick={handleConfirmDelete}
+                  loading={deleting}
                 >
                   Hapus Akun
                 </Button>

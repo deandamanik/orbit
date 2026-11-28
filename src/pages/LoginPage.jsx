@@ -9,18 +9,16 @@ import { getHomeRouteForRole } from '../lib/auth';
 export default function LoginPage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { login, register } = useAuth();
+  const { login, register, notice, clearNotice } = useAuth();
 
   const mode = location.pathname === '/register' ? 'register' : 'login';
 
-  // Login form state
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
 
-  // Register form state
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
@@ -36,6 +34,7 @@ export default function LoginPage() {
       setRegSuccess('');
       navigate('/login', { replace: true, state: location.state });
     } else {
+      clearNotice();
       navigate('/register', { replace: true, state: location.state });
     }
   };
@@ -43,6 +42,7 @@ export default function LoginPage() {
   const handleLoginSubmit = async (event) => {
     event.preventDefault();
     setLoginError('');
+    clearNotice();
     setLoginLoading(true);
     try {
       const authenticatedUser = await login({
@@ -96,17 +96,6 @@ export default function LoginPage() {
     }
   };
 
-  const fillQuickAccount = (roleType) => {
-    setLoginError('');
-    if (roleType === 'admin') {
-      setLoginEmail('admin@orbit.id');
-      setLoginPassword('admin123');
-    } else {
-      setLoginEmail('analyst@orbit.id');
-      setLoginPassword('orbit123');
-    }
-  };
-
   const isLogin = mode === 'login';
 
   return (
@@ -119,7 +108,6 @@ export default function LoginPage() {
       }}
     >
       <div className="w-full max-w-[404px] space-y-5 page-animate">
-        {/* Centered Auth Card with Integrated Brand */}
         <main className="bg-surface border border-line rounded-2xl p-7 sm:p-8 shadow-[0_10px_32px_-14px_rgba(23,25,35,0.08)]">
           <div className="flex items-center gap-2.5 mb-5">
             <img
@@ -148,7 +136,6 @@ export default function LoginPage() {
             </p>
           </div>
 
-          {/* Mode Switcher */}
           <SegmentedControl
             shape="rounded"
             size="lg"
@@ -165,6 +152,15 @@ export default function LoginPage() {
 
           {isLogin ? (
             <form onSubmit={handleLoginSubmit} className="space-y-4" noValidate>
+              {notice && !loginError && (
+                <div
+                  role="status"
+                  className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[13px] text-amber-800"
+                >
+                  {notice}
+                </div>
+              )}
+
               {loginError && (
                 <div
                   role="alert"
@@ -220,26 +216,6 @@ export default function LoginPage() {
               >
                 {loginLoading ? 'Memproses...' : 'Masuk'}
               </Button>
-
-              <div className="pt-4 border-t border-line flex items-center justify-between gap-2 text-[12px] text-ink-muted">
-                <span>Akun demo sementara:</span>
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => fillQuickAccount('analyst')}
-                    className="text-cobalt hover:underline font-medium cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35 rounded px-0.5"
-                  >
-                    Analyst
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fillQuickAccount('admin')}
-                    className="text-cobalt hover:underline font-medium cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35 rounded px-0.5"
-                  >
-                    Admin
-                  </button>
-                </div>
-              </div>
             </form>
           ) : (
             <form onSubmit={handleRegisterSubmit} className="space-y-4" noValidate>
