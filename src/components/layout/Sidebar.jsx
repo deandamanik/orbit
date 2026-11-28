@@ -1,216 +1,441 @@
-import { NavLink, Link, useLocation } from 'react-router-dom';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { NavLink, Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   Home,
-  PlusCircle,
+  UploadCloud,
   History,
-  FileSpreadsheet,
-  BarChart2,
+  Database,
+  BarChart3,
+  SlidersHorizontal,
+  ScatterChart,
+  Compass,
   Cpu,
-  PieChart,
-  Lightbulb,
-  User,
-  FileText,
+  Users,
   LogOut,
-  ChevronRight,
+  PanelLeftClose,
+  PanelLeftOpen,
+  X,
 } from 'lucide-react';
 import logoOrbit from '../../assets/logo-orbit.svg';
+import { getHomeRouteForRole } from '../../lib/auth';
+import { formatAnalysisTitle, formatNumber } from '../../data/mockAnalyses';
 
-export default function Sidebar() {
+const WORKSPACE_ITEMS = [
+  { label: 'Beranda', path: '/', icon: Home, end: true },
+  { label: 'Upload Dataset', path: '/upload', icon: UploadCloud },
+  { label: 'Riwayat Analisis', path: '/history', icon: History },
+];
+
+const ACTIVE_ANALYSIS_ITEMS = [
+  { label: 'Data Overview', path: '/analysis/overview', icon: Database },
+  { label: 'EDA', path: '/analysis/eda', icon: BarChart3 },
+  { label: 'Fuzzy Model', path: '/analysis/model', icon: SlidersHorizontal },
+];
+
+const INTELLIGENCE_ITEMS = [
+  { label: 'Customer Segmentation', path: '/analysis/customers', icon: ScatterChart },
+  { label: 'Customer Insights', path: '/analysis/insights', icon: Compass },
+  { label: 'Customer Prediction', path: '/analysis/prediction', icon: Cpu },
+];
+
+const ADMIN_ITEMS = [
+  { label: 'User Management', path: '/admin/users', icon: Users },
+];
+
+function SidebarInner({
+  collapsed = false,
+  isMobile = false,
+  onToggleCollapse,
+  onCloseMobile,
+  onNavigate,
+  onLogout,
+  activeDataset,
+  user,
+}) {
+  const [searchParams] = useSearchParams();
   const location = useLocation();
-  const isAnalysisActive = location.pathname.startsWith('/analysis');
+  const navAreaRef = useRef(null);
+  const [indicator, setIndicator] = useState({
+    top: 0,
+    height: 24,
+    visible: false,
+  });
 
-  // Figma: "RUANG KERJA" section
-  const workspaceItems = [
-    { label: 'Beranda', path: '/', icon: Home, end: true },
-    { label: 'Analisis Baru', path: '/upload', icon: PlusCircle },
-    { label: 'Riwayat', path: '/history', icon: History },
-  ];
+  const isCollapsed = collapsed && !isMobile;
+  const [collapsedBgHovered, setCollapsedBgHovered] = useState(false);
+  const showExpandHint = isCollapsed && collapsedBgHovered;
+  const isAdmin = user?.role === 'admin';
+  const homeRoute = getHomeRouteForRole(user?.role);
 
-  // Figma: "ANALISIS SAAT INI" section (Exact labels from Figma 54:6440–54:6479)
-  const analysisItems = [
-    { label: 'Ringkasan', path: '/analysis/overview', icon: FileSpreadsheet },
-    { label: 'EDA', path: '/analysis/eda', icon: BarChart2 },
-    { label: 'RFM & Model', path: '/analysis/model', icon: Cpu },
-    { label: 'Segmentasi', path: '/analysis/customers', icon: PieChart },
-    { label: 'Insight', path: '/analysis/insights', icon: Lightbulb },
-    { label: 'Pelanggan', path: '/analysis/customer-detail', icon: User },
-  ];
+  const isNavOrActionTarget = (target) =>
+    Boolean(target?.closest?.('a, button:not([data-expand-trigger="true"])'));
+
+  const handleCollapsedPointer = (event) => {
+    if (!isCollapsed) return;
+    const overItem = isNavOrActionTarget(event.target);
+    setCollapsedBgHovered(!overItem);
+  };
+
+  const handleCollapsedBackgroundClick = (event) => {
+    if (!isCollapsed) return;
+    if (event.target?.closest?.('a, button')) return;
+    setCollapsedBgHovered(false);
+    onToggleCollapse?.();
+  };
+
+  const datasetParam = searchParams.get('dataset');
+  const querySuffix = datasetParam ? `?dataset=${encodeURIComponent(datasetParam)}` : '';
+  const activeDatasetTitle = formatAnalysisTitle(activeDataset);
+
+  useLayoutEffect(() => {
+    const updateIndicator = () => {
+      const navArea = navAreaRef.current;
+      const activeLink = navArea?.querySelector('a[aria-current="page"]');
+      if (!navArea || !activeLink) {
+        setIndicator((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        return;
+      }
+
+      const areaRect = navArea.getBoundingClientRect();
+      const linkRect = activeLink.getBoundingClientRect();
+      const insetY = 6;
+
+      setIndicator({
+        top: Math.round(linkRect.top - areaRect.top + insetY),
+        height: Math.max(16, Math.round(linkRect.height - insetY * 2)),
+        visible: true,
+      });
+    };
+
+    updateIndicator();
+    const rafId = window.requestAnimationFrame(updateIndicator);
+    window.addEventListener('resize', updateIndicator);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', updateIndicator);
+    };
+  }, [location.pathname, isCollapsed, isAdmin, activeDatasetTitle]);
+
+  const renderLink = (item, withQuery = false) => {
+    const Icon = item.icon;
+    const to = withQuery ? `${item.path}${querySuffix}` : item.path;
+
+    return (
+      <NavLink
+        key={item.path}
+        to={to}
+        end={item.end}
+        onClick={onNavigate}
+        title={isCollapsed ? item.label : undefined}
+        aria-label={isCollapsed ? item.label : undefined}
+        className={({ isActive }) => {
+          const layoutCls = isCollapsed
+            ? 'justify-center px-0'
+            : 'px-2.5 gap-2.5';
+          const activeCls = isActive
+            ? 'bg-cobalt-soft text-ink font-semibold'
+            : 'text-ink-muted font-normal hover:bg-canvas hover:text-ink';
+          return `relative flex items-center w-full py-2 rounded-[10px] text-[14px] transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35 ${layoutCls} ${activeCls}`;
+        }}
+      >
+        {({ isActive }) => (
+          <>
+            <Icon
+              className={`w-4 h-4 shrink-0 ${
+                isActive ? 'text-cobalt' : 'text-current'
+              }`}
+              aria-hidden="true"
+            />
+            {isCollapsed ? (
+              <span className="sr-only">{item.label}</span>
+            ) : (
+              <span className="truncate">{item.label}</span>
+            )}
+          </>
+        )}
+      </NavLink>
+    );
+  };
 
   return (
-    <aside className="w-[240px] h-screen bg-white border-r border-border-subtle flex flex-col shrink-0 sticky top-0 select-none z-20">
-      {/* ── Brand Header (Figma 54:5448) h=72 ── */}
-      <div className="h-[72px] px-5 flex items-center gap-[11px] border-b border-border-subtle shrink-0">
-        <img src={logoOrbit} alt="ORBIT" className="w-[35px] h-[35px] object-contain" />
-        <span
-          className="text-slate-900 text-[18px] font-bold tracking-[0.5px] leading-[27px]"
-          style={{ fontFamily: 'Inter' }}
+    <div
+      onMouseMove={handleCollapsedPointer}
+      onMouseLeave={() => setCollapsedBgHovered(false)}
+      onClick={handleCollapsedBackgroundClick}
+      className={`flex flex-col justify-between h-full select-none ${
+        showExpandHint ? 'cursor-e-resize' : ''
+      }`}
+    >
+      {/* Top Brand Header + Navigation */}
+      <div className="flex flex-col min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+        <div
+          className={`h-14 border-b border-line shrink-0 flex items-center ${
+            isCollapsed ? 'justify-center px-2' : 'justify-between px-4 gap-2'
+          }`}
         >
-          ORBIT
-        </span>
-      </div>
+          {isCollapsed ? (
+            <button
+              type="button"
+              data-expand-trigger="true"
+              onClick={() => {
+                setCollapsedBgHovered(false);
+                onToggleCollapse?.();
+              }}
+              aria-label="Perluas sidebar"
+              aria-expanded={false}
+              aria-controls="orbit-sidebar"
+              title="Perluas sidebar"
+              className={`group relative inline-flex items-center justify-center w-9 h-9 rounded-lg transition-colors cursor-e-resize focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35 ${
+                showExpandHint ? 'bg-canvas' : 'hover:bg-canvas'
+              }`}
+            >
+              <img
+                src={logoOrbit}
+                alt=""
+                aria-hidden="true"
+                className={`w-[26px] h-[25px] object-contain transition-all duration-150 group-focus-visible:opacity-0 group-focus-visible:scale-90 ${
+                  showExpandHint ? 'opacity-0 scale-90' : 'opacity-100 scale-100'
+                }`}
+              />
+              <PanelLeftOpen
+                className={`w-4 h-4 text-ink absolute transition-all duration-150 group-focus-visible:opacity-100 group-focus-visible:scale-100 ${
+                  showExpandHint ? 'opacity-100 scale-100' : 'opacity-0 scale-90'
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+          ) : (
+            <>
+              <Link
+                to={homeRoute}
+                onClick={onNavigate}
+                aria-label={isAdmin ? 'ORBIT: User Management' : 'ORBIT: Beranda'}
+                className="flex items-center gap-2.5 min-w-0 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35"
+              >
+                <img
+                  src={logoOrbit}
+                  alt=""
+                  aria-hidden="true"
+                  className="w-[26px] h-[25px] object-contain shrink-0"
+                />
+                <div className="leading-none min-w-0">
+                  <div className="font-display font-extrabold text-[15px] tracking-[0.1em] text-ink">
+                    ORBIT
+                  </div>
+                  <div className="text-[11px] text-ink-muted mt-0.5 truncate">
+                    Customer Intelligence
+                  </div>
+                </div>
+              </Link>
 
-      {/* ── Navigation Body ── */}
-      <div className="flex-1 overflow-y-auto py-5 flex flex-col gap-5">
-        {/* Section: RUANG KERJA (Figma 54:5460) */}
-        <div>
-          <p className="px-[22px] text-[10px] font-bold text-slate-400 tracking-[0.8px] uppercase mb-2">
-            RUANG KERJA
-          </p>
-          <nav className="flex flex-col gap-0.5 px-3">
-            {workspaceItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.path}
-                  to={item.path}
-                  end={item.end}
-                  className={({ isActive }) =>
-                    `relative flex items-center gap-[10px] h-[38px] px-3 rounded-lg text-xs font-medium transition-colors ${
-                      isActive
-                        ? 'bg-brand-50 text-brand-700 font-semibold'
-                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                    }`
-                  }
+              {!isMobile ? (
+                <button
+                  type="button"
+                  onClick={onToggleCollapse}
+                  aria-label="Ciutkan sidebar"
+                  aria-expanded
+                  aria-controls="orbit-sidebar"
+                  title="Ciutkan sidebar"
+                  className="hidden lg:inline-flex items-center justify-center w-7 h-7 rounded-md text-ink-muted hover:text-ink hover:bg-canvas transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35"
                 >
-                  {({ isActive }) => (
-                    <>
-                      {isActive && (
-                        <span className="absolute left-0 top-2.5 bottom-2.5 w-[3px] bg-brand-600 rounded-r-full" />
-                      )}
-                      <Icon
-                        className={`w-[18px] h-[18px] shrink-0 ${
-                          isActive ? 'text-brand-600' : 'text-slate-400'
-                        }`}
-                      />
-                      <span style={{ fontFamily: 'Inter' }}>{item.label}</span>
-                    </>
-                  )}
-                </NavLink>
-              );
-            })}
-          </nav>
+                  <PanelLeftClose className="w-4 h-4" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onCloseMobile}
+                  aria-label="Tutup navigasi"
+                  className="lg:hidden inline-flex items-center justify-center w-8 h-8 rounded-md text-ink-muted hover:text-ink hover:bg-canvas transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
+            </>
+          )}
         </div>
 
-        {/* Section: ANALISIS SAAT INI (Figma 54:6418) */}
-        <div className="border-t border-border-subtle pt-4">
-          <p className="px-[22px] text-[10px] font-bold text-slate-400 tracking-[0.8px] uppercase mb-2.5">
-            ANALISIS SAAT INI
-          </p>
+        {/* Role-Separated Navigation Groups with Sliding Active Left Indicator */}
+        <div ref={navAreaRef} className="relative p-3 space-y-5">
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute left-0 top-0 w-[3.5px] rounded-r bg-cobalt transition-[transform,height,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+              indicator.visible ? 'opacity-100' : 'opacity-0'
+            }`}
+            style={{
+              transform: `translateY(${indicator.top}px)`,
+              height: `${indicator.height}px`,
+            }}
+          />
 
-          {/* Active Dataset Card vs Empty State */}
-          {isAnalysisActive ? (
-            /* Active Dataset Card (Figma 54:6422) */
-            <div className="mx-3 mb-2 p-2 rounded-lg bg-surface-ground border border-border-subtle flex items-center gap-2.5">
-              <div className="w-[30px] h-[30px] rounded-md bg-white border border-border-subtle flex items-center justify-center shrink-0 text-brand-600">
-                <FileText className="w-4 h-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-semibold text-slate-900 truncate leading-tight">
-                  retail_customers_q2.csv
-                </p>
-                <div className="flex items-center gap-1 mt-0.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" />
-                  <span className="text-[10px] font-medium text-emerald-700">
-                    Selesai
-                  </span>
+          {isAdmin ? (
+            <div>
+              {!isCollapsed && (
+                <div className="px-2.5 mb-1.5 text-[11px] font-medium text-ink-muted">
+                  Admin
                 </div>
-              </div>
-              <Link
-                to="/history"
-                title="Ganti dataset"
-                className="text-slate-400 hover:text-slate-600 p-1 rounded transition-colors"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </Link>
+              )}
+              <nav aria-label="Admin" className="space-y-0.5">
+                {ADMIN_ITEMS.map((item) => renderLink(item))}
+              </nav>
             </div>
           ) : (
-            /* Empty State (Figma 54:5736) */
-            <div className="px-[22px] mb-3">
-              <p className="text-xs font-semibold text-slate-800 leading-[15px]">
-                Belum ada analisis dipilih
-              </p>
-              <p className="text-[10px] text-slate-400 mt-1 leading-[14px]">
-                Upload Dataset untuk memulai analisis.
-              </p>
-              <Link
-                to="/upload"
-                className="mt-2.5 inline-flex items-center justify-center w-full h-8 px-3 rounded-lg border border-border-subtle bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50 transition-colors shadow-2xs"
-              >
-                Analisis Baru
-              </Link>
-            </div>
-          )}
+            <>
+              {/* Workspace */}
+              <div>
+                {!isCollapsed && (
+                  <div className="px-2.5 mb-1.5 text-[11px] font-medium text-ink-muted">
+                    Workspace
+                  </div>
+                )}
+                <nav aria-label="Workspace" className="space-y-0.5">
+                  {WORKSPACE_ITEMS.map((item) => renderLink(item))}
+                </nav>
+              </div>
 
-          {/* Analysis Menu Items (Figma 54:6440–54:6479) */}
-          <nav className="flex flex-col gap-0.5 px-3">
-            {analysisItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.path}
-                  to={item.path}
-                  className={({ isActive }) =>
-                    `relative flex items-center gap-[10px] h-[38px] px-3 rounded-lg text-xs font-medium transition-colors ${
-                      isActive
-                        ? 'bg-brand-50 text-brand-700 font-semibold'
-                        : isAnalysisActive
-                        ? 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                        : 'text-slate-400 hover:bg-slate-50 hover:text-slate-700'
-                    }`
-                  }
-                >
-                  {({ isActive }) => (
-                    <>
-                      {isActive && (
-                        <span className="absolute left-0 top-2.5 bottom-2.5 w-[3px] bg-brand-600 rounded-r-full" />
-                      )}
-                      <Icon
-                        className={`w-[18px] h-[18px] shrink-0 ${
-                          isActive ? 'text-brand-600' : 'text-slate-400'
+              {/* Active Analysis */}
+              <div>
+                {!isCollapsed && (
+                  <>
+                    <div className="px-2.5 mb-1.5 flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-ink-muted">
+                        Active Analysis
+                      </span>
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          !activeDataset
+                            ? 'bg-slate-300'
+                            : activeDataset.modelStatus === 'completed'
+                            ? 'bg-teal-600'
+                            : activeDataset.modelStatus === 'failed'
+                            ? 'bg-red-500'
+                            : 'bg-tangerine'
                         }`}
+                        aria-hidden="true"
                       />
-                      <span style={{ fontFamily: 'Inter' }}>{item.label}</span>
-                    </>
-                  )}
-                </NavLink>
-              );
-            })}
-          </nav>
+                    </div>
+                    <div className="mx-1 mb-2.5 px-3 py-2.5 rounded-xl bg-surface shadow-[0_1px_4px_rgba(17,19,24,0.04)] border border-[#ECEEF3]">
+                      {activeDataset ? (
+                        <>
+                          <div
+                            className="text-[12px] font-medium text-ink truncate"
+                            title={activeDatasetTitle}
+                          >
+                            {activeDatasetTitle}
+                          </div>
+                          <div className="text-[11px] text-ink-muted tabular mt-0.5 truncate">
+                            {formatNumber(activeDataset.customerCount)} pelanggan
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-[12px] font-medium text-ink-muted truncate">
+                            Belum ada analisis aktif
+                          </div>
+                          <div className="text-[11px] text-ink-muted mt-0.5 truncate">
+                            Unggah atau buka riwayat
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
+                <nav aria-label="Active Analysis" className="space-y-0.5">
+                  {ACTIVE_ANALYSIS_ITEMS.map((item) => renderLink(item, true))}
+                </nav>
+              </div>
+
+              {/* Intelligence */}
+              <div>
+                {!isCollapsed && (
+                  <div className="px-2.5 mb-1.5 text-[11px] font-medium text-ink-muted">
+                    Intelligence
+                  </div>
+                )}
+                <nav aria-label="Intelligence" className="space-y-0.5">
+                  {INTELLIGENCE_ITEMS.map((item) => renderLink(item, true))}
+                </nav>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
-      {/* ── User Footer (Figma 54:5504) h=72 ── */}
-      <div className="h-[72px] px-4 border-t border-border-subtle flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2.5 overflow-hidden">
-          {/* Avatar initials (Figma 54:5505 "DD") */}
-          <div className="w-[34px] h-[34px] rounded-full bg-blue-100 text-brand-800 text-xs font-bold flex items-center justify-center shrink-0 border border-blue-200">
-            DD
-          </div>
-          <div className="flex flex-col min-w-0">
-            <span
-              className="text-xs font-bold text-slate-900 truncate leading-tight"
-              style={{ fontFamily: 'Inter' }}
-            >
-              Dean Damanik
-            </span>
-            <span
-              className="text-[10px] text-slate-500 truncate leading-tight mt-0.5"
-              style={{ fontFamily: 'Inter' }}
-            >
-              Analis Data
-            </span>
-          </div>
-        </div>
-
-        {/* Logout icon (Figma 54:5516) */}
-        <Link
-          to="/login"
-          title="Keluar"
-          className="w-7 h-7 flex items-center justify-center text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded-md transition-colors"
+      {/* Logout Footer */}
+      <div className="border-t border-line p-3 shrink-0">
+        <button
+          type="button"
+          onClick={onLogout}
+          title={isCollapsed ? 'Keluar' : undefined}
+          aria-label="Keluar"
+          className={`flex items-center w-full py-2 rounded-[10px] text-[13.5px] font-medium text-ink-muted hover:text-ink hover:bg-canvas transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35 ${
+            isCollapsed ? 'justify-center px-0' : 'px-2.5 gap-2.5'
+          }`}
         >
-          <LogOut className="w-[18px] h-[18px]" />
-        </Link>
+          <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+          {isCollapsed ? (
+            <span className="sr-only">Keluar</span>
+          ) : (
+            <span>Keluar</span>
+          )}
+        </button>
       </div>
-    </aside>
+    </div>
+  );
+}
+
+export default function Sidebar({
+  collapsed = false,
+  onToggleCollapse,
+  mobileOpen = false,
+  onCloseMobile,
+  onLogout,
+  activeDataset,
+  user,
+}) {
+  return (
+    <>
+      {/* Desktop Inset White Sidebar */}
+      <aside
+        id="orbit-sidebar"
+        aria-label="Navigasi utama ORBIT"
+        className={`hidden lg:flex lg:flex-col shrink-0 bg-surface border border-line rounded-[18px] h-[calc(100vh-24px)] sticky top-3 z-20 transition-[width] duration-200 ease-out ${
+          collapsed ? 'w-[70px]' : 'w-[240px]'
+        }`}
+      >
+        <SidebarInner
+          collapsed={collapsed}
+          onToggleCollapse={onToggleCollapse}
+          onLogout={onLogout}
+          activeDataset={activeDataset}
+          user={user}
+        />
+      </aside>
+
+      {/* Mobile / Tablet Slide-Over Drawer */}
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-40 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu navigasi ORBIT"
+        >
+          <div
+            className="fixed inset-0 bg-ink/30"
+            onClick={onCloseMobile}
+            aria-hidden="true"
+          />
+          <aside className="relative z-10 w-[240px] max-w-[85vw] h-full bg-surface border-r border-y border-line rounded-r-[18px] shadow-dropdown">
+            <SidebarInner
+              isMobile
+              onCloseMobile={onCloseMobile}
+              onNavigate={onCloseMobile}
+              onLogout={onLogout}
+              activeDataset={activeDataset}
+              user={user}
+            />
+          </aside>
+        </div>
+      )}
+    </>
   );
 }

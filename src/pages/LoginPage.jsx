@@ -1,163 +1,341 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ArrowRight } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Eye, EyeOff } from 'lucide-react';
 import logoOrbit from '../assets/logo-orbit.svg';
+import { Button, Input, SegmentedControl } from '../components/ui';
+import { useAuth } from '../context/useAuth';
+import { getHomeRouteForRole } from '../lib/auth';
 
 export default function LoginPage() {
+  const location = useLocation();
   const navigate = useNavigate();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
+  const { login, register } = useAuth();
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    setIsLoading(true);
-    setTimeout(() => {
-      setIsLoading(false);
-      navigate('/');
-    }, 600);
+  const mode = location.pathname === '/register' ? 'register' : 'login';
+
+  // Login form state
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [loginError, setLoginError] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
+
+  // Register form state
+  const [regName, setRegName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
+  const [regError, setRegError] = useState('');
+  const [regSuccess, setRegSuccess] = useState('');
+  const [regLoading, setRegLoading] = useState(false);
+
+  const switchMode = (nextMode) => {
+    setLoginError('');
+    setRegError('');
+    if (nextMode === 'login') {
+      setRegSuccess('');
+      navigate('/login', { replace: true, state: location.state });
+    } else {
+      navigate('/register', { replace: true, state: location.state });
+    }
   };
 
+  const handleLoginSubmit = async (event) => {
+    event.preventDefault();
+    setLoginError('');
+    setLoginLoading(true);
+    try {
+      const authenticatedUser = await login({
+        email: loginEmail,
+        password: loginPassword,
+      });
+
+      const fromPath = location.state?.from?.pathname;
+      const fromSearch = location.state?.from?.search || '';
+      const canUseFrom =
+        fromPath &&
+        fromPath !== '/login' &&
+        fromPath !== '/register' &&
+        ((authenticatedUser.role === 'admin' && fromPath.startsWith('/admin')) ||
+          (authenticatedUser.role === 'analyst' && !fromPath.startsWith('/admin')));
+
+      const target = canUseFrom
+        ? `${fromPath}${fromSearch}`
+        : getHomeRouteForRole(authenticatedUser.role);
+      navigate(target, { replace: true });
+    } catch (err) {
+      setLoginError(err.message || 'Gagal masuk. Periksa kembali kredensial Anda.');
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleRegisterSubmit = async (event) => {
+    event.preventDefault();
+    setRegError('');
+    setRegSuccess('');
+    setRegLoading(true);
+    try {
+      const created = await register({
+        fullName: regName,
+        email: regEmail,
+        password: regPassword,
+      });
+      setLoginEmail(created.email);
+      setLoginPassword('');
+      setRegName('');
+      setRegEmail('');
+      setRegPassword('');
+      setRegSuccess(
+        `Akun Analyst untuk ${created.email} berhasil dibuat. Silakan masuk melalui tab Masuk.`
+      );
+    } catch (err) {
+      setRegError(err.message || 'Gagal mendaftarkan akun.');
+    } finally {
+      setRegLoading(false);
+    }
+  };
+
+  const fillQuickAccount = (roleType) => {
+    setLoginError('');
+    if (roleType === 'admin') {
+      setLoginEmail('admin@orbit.id');
+      setLoginPassword('admin123');
+    } else {
+      setLoginEmail('analyst@orbit.id');
+      setLoginPassword('orbit123');
+    }
+  };
+
+  const isLogin = mode === 'login';
+
   return (
-    <div className="min-h-screen bg-surface-ground flex flex-col items-center justify-center px-4 py-8 select-none">
-      <div className="w-full max-w-[420px] flex flex-col items-center">
+    <div
+      className="min-h-screen bg-canvas text-ink flex items-center justify-center px-4 py-8"
+      style={{
+        backgroundImage:
+          'radial-gradient(ellipse 65% 45% at 50% 0%, rgba(49, 85, 231, 0.055), transparent 70%), radial-gradient(#E3E6EE 1px, transparent 1px)',
+        backgroundSize: '100% 100%, 24px 24px',
+      }}
+    >
+      <div className="w-full max-w-[404px] space-y-5 page-animate">
+        {/* Centered Auth Card with Integrated Brand */}
+        <main className="bg-surface border border-line rounded-2xl p-7 sm:p-8 shadow-[0_10px_32px_-14px_rgba(23,25,35,0.08)]">
+          <div className="flex items-center gap-2.5 mb-5">
+            <img
+              src={logoOrbit}
+              alt="Logo ORBIT"
+              className="w-[26px] h-[25px] object-contain shrink-0"
+            />
+            <div className="leading-none">
+              <div className="font-display font-extrabold text-[15px] tracking-[0.12em] text-ink">
+                ORBIT
+              </div>
+              <div className="text-[11px] text-ink-muted mt-0.5">
+                Customer Intelligence
+              </div>
+            </div>
+          </div>
 
-        {/* ── Brand Header (Figma 42:1025: w=420, h=42) ── */}
-        <div className="flex items-center justify-center gap-[11px] mb-6">
-          <img
-            src={logoOrbit}
-            alt="ORBIT Logo"
-            className="w-[42px] h-[42px] object-contain shrink-0"
-          />
-          <span
-            className="text-slate-900 text-[20px] font-bold tracking-[1px] leading-[30px]"
-            style={{ fontFamily: 'Inter' }}
-          >
-            ORBIT
-          </span>
-        </div>
-
-        {/* ── Login Card (Figma 42:1034: w=420, p=33.2px, rounded=16px) ── */}
-        <div className="w-full bg-white border border-border-subtle rounded-2xl shadow-card p-[33px]">
-
-          {/* Title & Subtitle (Figma 42:1035) */}
-          <div className="text-center mb-[26px]">
-            <h1
-              className="text-slate-900 text-[30px] font-bold tracking-[-0.6px] leading-[40px]"
-              style={{ fontFamily: 'Inter' }}
-            >
-              Selamat datang kembali
+          <div className="mb-5">
+            <h1 className="font-display text-[22px] font-bold tracking-[-0.025em] text-ink leading-snug">
+              {isLogin ? 'Masuk ke ORBIT' : 'Buat Akun Analyst'}
             </h1>
-            <p
-              className="text-slate-500 text-[13px] font-normal leading-[20px] mt-[6px]"
-              style={{ fontFamily: 'Inter' }}
-            >
-              Masuk untuk melanjutkan ke ruang kerja analitik Anda.
+            <p className="text-[13.5px] text-ink-muted mt-1 leading-relaxed">
+              {isLogin
+                ? 'Gunakan akun Analyst atau Admin yang terdaftar.'
+                : 'Daftarkan akun baru untuk mengakses workspace analisis ORBIT.'}
             </p>
           </div>
 
-          {/* Form (Figma 42:1043) */}
-          <form onSubmit={handleSubmit} className="flex flex-col">
+          {/* Mode Switcher */}
+          <SegmentedControl
+            shape="rounded"
+            size="lg"
+            fullWidth
+            ariaLabel="Mode autentikasi"
+            value={mode}
+            onChange={switchMode}
+            className="mb-5 p-1 bg-[#F4F5F8] border-transparent"
+            options={[
+              { value: 'login', label: 'Masuk' },
+              { value: 'register', label: 'Daftar' },
+            ]}
+          />
 
-            {/* Email Field (Figma 42:1044) */}
-            <div className="flex flex-col gap-[7px] mb-4">
-              <label
-                htmlFor="email"
-                className="text-[12px] font-semibold text-slate-700 leading-[18px]"
-                style={{ fontFamily: 'Inter' }}
-              >
-                Alamat email
-              </label>
-              <input
-                id="email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="nama@perusahaan.com"
-                required
-                className="w-full h-[42px] px-3 bg-white border border-border-input rounded-lg text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-500/20 transition-all"
-                style={{ fontFamily: 'Inter' }}
-              />
-            </div>
-
-            {/* Password Field (Figma 42:1050) */}
-            <div className="flex flex-col gap-[7px] mb-2">
-              <label
-                htmlFor="password"
-                className="text-[12px] font-semibold text-slate-700 leading-[18px]"
-                style={{ fontFamily: 'Inter' }}
-              >
-                Kata sandi
-              </label>
-              <input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Masukkan kata sandi Anda"
-                required
-                className="w-full h-[42px] px-3 bg-white border border-border-input rounded-lg text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-500/20 transition-all"
-                style={{ fontFamily: 'Inter' }}
-              />
-            </div>
-
-            {/* Remember Me & Forgot Password (Figma 42:1056: h=42px) */}
-            <div className="flex items-center justify-between h-[42px] mb-4">
-              <label className="flex items-center gap-2 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={rememberMe}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                  className="w-[15px] h-[15px] rounded-[2px] border border-slate-400 text-brand-600 focus:ring-brand-500/20 cursor-pointer"
-                />
-                <span
-                  className="text-[11px] font-normal text-slate-700 leading-[16.5px]"
-                  style={{ fontFamily: 'Inter' }}
+          {isLogin ? (
+            <form onSubmit={handleLoginSubmit} className="space-y-4" noValidate>
+              {loginError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-[13px] text-red-700"
                 >
-                  Ingat saya
-                </span>
-              </label>
-
-              <button
-                type="button"
-                className="text-[11px] font-semibold text-brand-700 hover:text-brand-800 leading-[20px] transition-colors"
-                style={{ fontFamily: 'Inter' }}
-                onClick={() => alert('Fitur pemulihan kata sandi')}
-              >
-                Lupa kata sandi?
-              </button>
-            </div>
-
-            {/* Submit Button (Figma 42:1068: h=44px) */}
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full h-[44px] bg-brand-600 hover:bg-brand-700 active:bg-brand-800 text-white text-[13px] font-semibold rounded-lg flex items-center justify-center gap-2 transition-colors disabled:opacity-60 shadow-sm"
-              style={{ fontFamily: 'Inter' }}
-            >
-              {isLoading ? (
-                <svg className="animate-spin w-4 h-4 text-white" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
-                </svg>
-              ) : (
-                <>
-                  <span>Masuk ke ORBIT</span>
-                  <ArrowRight className="w-[17px] h-[17px] stroke-[2.2]" />
-                </>
+                  {loginError}
+                </div>
               )}
-            </button>
-          </form>
-        </div>
 
-        {/* ── Footer Tagline (Figma 42:1088 / 42:1089) ── */}
-        <p
-          className="mt-5 text-[10px] font-normal text-slate-500 leading-[15px] text-center tracking-normal"
-          style={{ fontFamily: 'Inter' }}
-        >
-          Pelacak Perilaku dan Insight Ritel Online
-        </p>
+              <Input
+                id="login-email"
+                label="Email"
+                type="email"
+                autoComplete="email"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                placeholder="nama@organisasi.id"
+                required
+              />
+
+              <Input
+                id="login-password"
+                label="Kata Sandi"
+                type={showLoginPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="Masukkan kata sandi"
+                required
+                rightElement={
+                  <button
+                    type="button"
+                    onClick={() => setShowLoginPassword((prev) => !prev)}
+                    aria-label={showLoginPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                    aria-pressed={showLoginPassword}
+                    className="p-1 text-ink-muted hover:text-ink rounded transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35"
+                  >
+                    {showLoginPassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                }
+              />
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                loading={loginLoading}
+                className="w-full"
+              >
+                {loginLoading ? 'Memproses...' : 'Masuk'}
+              </Button>
+
+              <div className="pt-4 border-t border-line flex items-center justify-between gap-2 text-[12px] text-ink-muted">
+                <span>Akun demo sementara:</span>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => fillQuickAccount('analyst')}
+                    className="text-cobalt hover:underline font-medium cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35 rounded px-0.5"
+                  >
+                    Analyst
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fillQuickAccount('admin')}
+                    className="text-cobalt hover:underline font-medium cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35 rounded px-0.5"
+                  >
+                    Admin
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleRegisterSubmit} className="space-y-4" noValidate>
+              {regError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-[13px] text-red-700"
+                >
+                  {regError}
+                </div>
+              )}
+
+              {regSuccess && (
+                <div
+                  role="status"
+                  className="rounded-lg bg-teal-50 border border-teal-200 px-3 py-2.5 text-[13px] text-teal-800 space-y-1.5"
+                >
+                  <p>{regSuccess}</p>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="text-[12.5px] font-semibold text-teal-900 underline cursor-pointer"
+                  >
+                    Lanjut ke Masuk →
+                  </button>
+                </div>
+              )}
+
+              <Input
+                id="register-name"
+                label="Nama Lengkap"
+                type="text"
+                autoComplete="name"
+                value={regName}
+                onChange={(e) => setRegName(e.target.value)}
+                placeholder="Contoh: Ni Made Sari"
+                required
+              />
+
+              <Input
+                id="register-email"
+                label="Email"
+                type="email"
+                autoComplete="email"
+                value={regEmail}
+                onChange={(e) => setRegEmail(e.target.value)}
+                placeholder="nama@organisasi.id"
+                required
+              />
+
+              <Input
+                id="register-password"
+                label="Kata Sandi (min. 8 karakter)"
+                type={showRegPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={regPassword}
+                onChange={(e) => setRegPassword(e.target.value)}
+                placeholder="Buat kata sandi"
+                required
+                rightElement={
+                  <button
+                    type="button"
+                    onClick={() => setShowRegPassword((prev) => !prev)}
+                    aria-label={showRegPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                    aria-pressed={showRegPassword}
+                    className="p-1 text-ink-muted hover:text-ink rounded transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/35"
+                  >
+                    {showRegPassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                }
+              />
+
+              <p className="text-[12px] text-ink-muted bg-[#FAFAFB] border border-line rounded-lg px-3 py-2 leading-relaxed">
+                Pendaftaran akun tersedia untuk Analyst.
+              </p>
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                loading={regLoading}
+                className="w-full"
+              >
+                {regLoading ? 'Mendaftarkan...' : 'Daftar sebagai Analyst'}
+              </Button>
+            </form>
+          )}
+        </main>
+
+        <footer className="text-center text-[12px] text-ink-muted">
+          Platform Analitik Segmentasi Pelanggan (RFM, Fuzzy C-Means &amp; FIS Mamdani)
+        </footer>
       </div>
     </div>
   );

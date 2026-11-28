@@ -1,396 +1,866 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { ArrowRight, SlidersHorizontal } from 'lucide-react';
 import {
-  Download,
-  ArrowRight,
-  ChevronRight,
-  CheckCircle2,
-  Info,
-} from 'lucide-react';
-import Button from '../components/ui/Button';
+  LinearMfChart,
+  LineTrendChart,
+} from '../components/charts/OrbitCharts';
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  PageHeader,
+  SegmentedControl,
+  Select,
+  Tabs,
+} from '../components/ui';
+import { useAnalysis } from '../context/useAnalysis';
+import {
+  LEVEL_STYLES,
+  buildDefaultAnalyses,
+  formatAnalysisTitle,
+  formatDecimal,
+  formatGBP,
+  formatNumber,
+  getClusterColor,
+  mamdaniConsequent,
+  modelStatusLabel,
+} from '../data/mockAnalyses';
 
-const PIPELINE_STEPS = [
-  { num: 1, title: 'Data Cleaning', sub: '31.882 baris valid' },
-  { num: 2, title: 'Hitung RFM', sub: '12.480 pelanggan' },
-  { num: 3, title: 'Standard Scaling', sub: 'Mean 0 · SD 1' },
-  { num: 4, title: 'K-Means & Fuzzy', sub: 'K optimal = 4' },
-];
-
-const ELBOW_POINTS = [
-  { k: 2, inertia: 7420, x: 50, y: 35 },
-  { k: 3, inertia: 5180, x: 120, y: 80 },
-  { k: 4, inertia: 3620, x: 190, y: 125, isElbow: true },
-  { k: 5, inertia: 2840, x: 260, y: 160 },
-  { k: 6, inertia: 2310, x: 330, y: 180 },
-  { k: 7, inertia: 1950, x: 400, y: 195 },
-  { k: 8, inertia: 1680, x: 470, y: 205 },
-  { k: 9, inertia: 1490, x: 540, y: 212 },
-];
-
-const SCALING_FEATURES = [
-  { feature: 'Recency', before: '0–365', after: '−1.82–2.41' },
-  { feature: 'Frequency', before: '1–42', after: '−0.91–3.74' },
-  { feature: 'Monetary', before: '$8–$4.2K', after: '−0.76–5.12' },
-];
-
-const FUZZY_MEMBERSHIPS = [
-  {
-    dim: 'Recency',
-    terms: [
-      { name: 'Baru', range: '0 – 45 hari', type: 'Trapesium Kiri' },
-      { name: 'Sedang', range: '30 – 120 hari', type: 'Segitiga' },
-      { name: 'Lama', range: '> 90 hari', type: 'Trapesium Kanan' },
-    ],
-  },
-  {
-    dim: 'Frequency',
-    terms: [
-      { name: 'Jarang', range: '1 – 3 kali', type: 'Trapesium Kiri' },
-      { name: 'Sedang', range: '2 – 8 kali', type: 'Segitiga' },
-      { name: 'Sering', range: '> 6 kali', type: 'Trapesium Kanan' },
-    ],
-  },
-  {
-    dim: 'Monetary',
-    terms: [
-      { name: 'Rendah', range: '< Rp 1.5M', type: 'Trapesium Kiri' },
-      { name: 'Sedang', range: 'Rp 1M – 5M', type: 'Segitiga' },
-      { name: 'Tinggi', range: '> Rp 4M', type: 'Trapesium Kanan' },
-    ],
-  },
+const OUTPUT_MF_SERIES = [
+  { label: 'Sangat Rendah', color: '#DC2626', points: [{ x: 0, y: 1 }, { x: 25, y: 0 }] },
+  { label: 'Rendah', color: '#F58A42', points: [{ x: 0, y: 0 }, { x: 25, y: 1 }, { x: 50, y: 0 }] },
+  { label: 'Sedang', color: '#EAB308', points: [{ x: 25, y: 0 }, { x: 50, y: 1 }, { x: 75, y: 0 }] },
+  { label: 'Tinggi', color: '#3155E7', points: [{ x: 50, y: 0 }, { x: 75, y: 1 }, { x: 100, y: 0 }] },
+  { label: 'Sangat Tinggi', color: '#0F766E', points: [{ x: 75, y: 0 }, { x: 100, y: 1 }] },
 ];
 
 export default function FuzzyModelPage() {
-  const [activeTab, setActiveTab] = useState('elbow'); // 'elbow' | 'fuzzy'
-  const [hoveredPoint, setHoveredPoint] = useState(null);
+  const navigate = useNavigate();
+  const { activeAnalysis, updateAnalysis, setSelectedCustomerId } = useAnalysis();
+  const simTimerRef = useRef(null);
 
-  const handleExportEvaluation = () => {
-    const report =
-      `LAPORAN EVALUASI MODEL - ORBIT\n` +
-      `Pipeline: RFM + K-Means & Fuzzy Mamdani\n` +
-      `Jumlah Cluster Terpilih: 4 (Rekomendasi Elbow)\n` +
-      `Silhouette Score: 0.62 (Pemisahan cluster baik)\n` +
-      `Davies-Bouldin Index: 0.74 (Semakin kecil semakin baik)\n\n` +
-      `FITUR RFM SETELAH SCALING:\n` +
-      SCALING_FEATURES.map((f) => `- ${f.feature}: Sebelum=${f.before}, Sesudah=${f.after}`).join('\n') +
-      `\n\nINTERPRETASI:\n` +
-      `K = 4 menyeimbangkan kekompakan cluster dan kegunaan segmen bisnis.`;
+  const [activeTab, setActiveTab] = useState('overview');
+  const [configByAnalysis, setConfigByAnalysis] = useState({});
+  const [simNotice, setSimNotice] = useState('');
+  const [mfVar, setMfVar] = useState('recency');
+  const [ruleRec, setRuleRec] = useState('Rendah');
+  const [selRule, setSelRule] = useState({ freq: 'Tinggi', mon: 'Tinggi' });
 
-    const blob = new Blob([report], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `evaluasi_model_k4.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+  useEffect(() => {
+    return () => {
+      if (simTimerRef.current) {
+        window.clearTimeout(simTimerRef.current);
+      }
+    };
+  }, []);
+
+  if (!activeAnalysis) {
+    return (
+      <div className="space-y-6 page-animate">
+        <PageHeader
+          title="Fuzzy Model"
+          description="Konfigurasi segmentasi Fuzzy C-Means dan sistem inferensi loyalitas FIS Mamdani."
+        />
+        <EmptyState
+          icon={SlidersHorizontal}
+          title="Membutuhkan Dataset Aktif"
+          description="Unggah dataset baru atau pilih analisis dari riwayat untuk mengonfigurasi dan menjalankan Fuzzy Model."
+          primaryAction={{
+            label: 'Upload Dataset',
+            onClick: () => navigate('/upload'),
+          }}
+          secondaryAction={{
+            label: 'Buka Riwayat Analisis',
+            onClick: () => navigate('/history'),
+          }}
+        />
+      </div>
+    );
+  }
+
+  const pendingConfig = configByAnalysis[activeAnalysis.id] || {
+    c: activeAnalysis.config?.c ?? 4,
+    m: activeAnalysis.config?.m ?? 2.0,
+  };
+  const pendingC = pendingConfig.c;
+  const pendingM = pendingConfig.m;
+
+  const setPendingField = (field, val) => {
+    setSimNotice('');
+    setConfigByAnalysis((prev) => ({
+      ...prev,
+      [activeAnalysis.id]: {
+        c: prev[activeAnalysis.id]?.c ?? activeAnalysis.config?.c ?? 4,
+        m: prev[activeAnalysis.id]?.m ?? activeAnalysis.config?.m ?? 2.0,
+        [field]: val,
+      },
+    }));
   };
 
-  return (
-    <div className="w-full max-w-5xl mx-auto space-y-6">
-      {/* ── Top Header (Figma 54:6949) ── */}
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-        <div>
-          {/* Active Pipeline Tag (Figma 54:6951) */}
-          <p className="text-[10px] font-bold tracking-[0.6px] text-brand-700 uppercase mb-1">
-            PIPELINE RFM + K-MEANS &amp; FUZZY
-          </p>
-          <h1 className="text-[26px] font-bold text-slate-900 tracking-tight leading-tight">
-            Evaluasi Model
-          </h1>
-          <p className="text-sm text-slate-500 mt-1 max-w-2xl">
-            Tinjau persiapan fitur, pemilihan cluster, dan kualitas model.
+  const mDone = activeAnalysis.modelStatus === 'completed';
+
+  const simulateRunModel = () => {
+    if (Math.abs(pendingM - 2.0) > 0.01) {
+      setSimNotice(
+        'Simulasi tersedia untuk fuzzifier m = 2,0 agar nilai evaluasi tetap konsisten.'
+      );
+      return;
+    }
+
+    setSimNotice('');
+    if (simTimerRef.current) {
+      window.clearTimeout(simTimerRef.current);
+    }
+
+    const targetId = activeAnalysis.id;
+    const targetLabel = formatAnalysisTitle(activeAnalysis);
+    const chosenC = pendingC;
+
+    updateAnalysis(targetId, { modelStatus: 'running' });
+
+    simTimerRef.current = window.setTimeout(() => {
+      const defaults = buildDefaultAnalyses();
+      const ref = defaults[chosenC === 3 ? 2 : 0];
+
+      updateAnalysis(targetId, (item) => {
+        let remClusters = item.customerCount;
+        const scaledClusters = ref.clusters.map((cl, idx, arr) => {
+          const count =
+            idx === arr.length - 1
+              ? remClusters
+              : Math.round((cl.count / ref.customerCount) * item.customerCount);
+          remClusters -= count;
+          return { ...cl, count };
+        });
+
+        let remLoyalty = item.customerCount;
+        const scaledLoyalty = ref.loyaltyDist.map((ld, idx, arr) => {
+          const count =
+            idx === arr.length - 1
+              ? remLoyalty
+              : Math.round((ld.count / ref.customerCount) * item.customerCount);
+          remLoyalty -= count;
+          return { ...ld, count };
+        });
+
+        return {
+          ...item,
+          config: { ...item.config, c: chosenC, m: 2.0 },
+          modelStatus: 'completed',
+          mfPeaks: JSON.parse(JSON.stringify(ref.mfPeaks)),
+          clusters: scaledClusters,
+          loyaltyDist: scaledLoyalty,
+          evaluation: JSON.parse(JSON.stringify(ref.evaluation)),
+          customers: JSON.parse(JSON.stringify(ref.customers)),
+        };
+      });
+
+      const defaultsRefCustomer = defaults[chosenC === 3 ? 2 : 0].customers[0]?.id;
+      if (defaultsRefCustomer) {
+        setSelectedCustomerId(defaultsRefCustomer);
+      }
+      setSimNotice(
+        `Pemodelan simulasi selesai (${chosenC} Cluster) untuk ${targetLabel}.`
+      );
+      simTimerRef.current = null;
+    }, 550);
+  };
+
+  // Tab 1: Model Overview
+  const overviewTabContent = (
+    <Card padding="p-5 space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="max-w-2xl">
+          <h2 className="font-display text-[18px] font-bold text-ink">
+            Alur Pemodelan Fuzzy
+          </h2>
+          <p className="text-[13.5px] text-ink-muted mt-1 leading-relaxed">
+            Data RFM dikelompokkan oleh Fuzzy C-Means untuk menghasilkan derajat keanggotaan cluster dan titik referensi batas rendah, sedang, dan tinggi. Titik referensi tersebut kemudian dipakai oleh 27 aturan Mamdani untuk menghitung skor loyalitas 0–100.
           </p>
         </div>
-
-        <div className="flex items-center gap-2.5 shrink-0">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExportEvaluation}
-            icon={Download}
-          >
-            Export Evaluasi
-          </Button>
-
-          <Link to="/analysis/customers">
-            <Button variant="primary" size="sm" icon={ArrowRight} iconPosition="right">
-              Lanjut ke Segmentasi
-            </Button>
-          </Link>
-        </div>
+        <Button
+          variant="primary"
+          pill
+          size="md"
+          onClick={() =>
+            mDone ? navigate('/analysis/customers') : setActiveTab('fcm')
+          }
+          className="text-[13px] px-4 py-2 h-auto shrink-0"
+        >
+          {mDone ? 'Lihat Hasil Segmentasi →' : 'Jalankan Model →'}
+        </Button>
       </div>
 
-      {/* ── Pipeline Stepper Banner (Figma 54:6968) ── */}
-      <div className="bg-white border border-border-subtle rounded-xl p-4 sm:px-6 sm:py-4 shadow-xs">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 items-center">
-          {PIPELINE_STEPS.map((step, idx) => (
-            <div key={step.num} className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-7 h-7 rounded-full bg-blue-50 text-brand-700 font-bold text-xs flex items-center justify-center shrink-0 border border-blue-100">
-                  {step.num}
-                </div>
-                <div>
-                  <p className="text-xs font-bold text-slate-900 leading-tight">
-                    {step.title}
-                  </p>
-                  <p className="text-[10px] text-slate-400 mt-0.5">
-                    {step.sub}
-                  </p>
-                </div>
-              </div>
-
-              {idx < PIPELINE_STEPS.length - 1 && (
-                <ChevronRight className="w-4 h-4 text-slate-300 hidden md:block shrink-0 ml-2" />
-              )}
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* ── 3 Metric KPI Cards (Figma 54:7026) ── */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {/* KPI 1: Cluster Terpilih */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <p className="text-xs text-slate-500">Jumlah cluster terpilih</p>
-          <p className="text-3xl font-bold text-slate-900 tracking-tight mt-1">
-            4
-          </p>
-          <p className="text-[11px] text-slate-500 mt-1">Rekomendasi Elbow</p>
-        </div>
-
-        {/* KPI 2: Silhouette Score */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <p className="text-xs text-slate-500">Silhouette Score</p>
-          <p className="text-3xl font-bold text-slate-900 tracking-tight mt-1">
-            0.62
-          </p>
-          <p className="text-[11px] font-semibold text-emerald-700 mt-1">
-            Pemisahan cluster baik
-          </p>
-        </div>
-
-        {/* KPI 3: Davies-Bouldin Index */}
-        <div className="bg-white border border-border-subtle rounded-xl p-5 shadow-xs">
-          <p className="text-xs text-slate-500">Davies–Bouldin Index</p>
-          <p className="text-3xl font-bold text-slate-900 tracking-tight mt-1">
-            0.74
-          </p>
-          <p className="text-[11px] font-semibold text-emerald-700 mt-1">
-            Semakin kecil semakin baik
-          </p>
-        </div>
-      </div>
-
-      {/* ── Main Analysis Section: Elbow Method & Feature Scaling (Figma 54:7063) ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left Column (7 cols): Elbow Method Chart & Fuzzy Toggle (Figma 54:7064) */}
-        <div className="lg:col-span-7 bg-white border border-border-subtle rounded-xl p-5 sm:p-6 shadow-xs flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between pb-3 border-b border-border-subtle">
-              <div>
-                <h3 className="text-[15px] font-semibold text-slate-900">
-                  {activeTab === 'elbow' ? 'Elbow Method' : 'Fungsi Keanggotaan Fuzzy (Mamdani)'}
-                </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  {activeTab === 'elbow'
-                    ? 'Inertia berdasarkan jumlah cluster (K)'
-                    : 'Derajat linguistik RFM untuk pemodelan inferensi'}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab(activeTab === 'elbow' ? 'fuzzy' : 'elbow')}
-                  className="px-2.5 py-1 rounded-lg border border-border-subtle bg-slate-50 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
-                >
-                  {activeTab === 'elbow' ? 'Lihat Fuzzy' : 'Lihat Elbow'}
-                </button>
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200/60">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-                  K terpilih = 4
-                </span>
-              </div>
-            </div>
-
-            {/* Content: Elbow SVG Chart */}
-            {activeTab === 'elbow' ? (
-              <div className="mt-4">
-                <div className="relative w-full h-56 bg-surface-ground rounded-xl border border-border-subtle p-3 flex flex-col justify-between">
-                  {hoveredPoint && (
-                    <div className="absolute top-3 right-3 bg-slate-900 text-white text-[11px] px-2.5 py-1 rounded-md shadow-md z-10 pointer-events-none font-medium">
-                      K = {hoveredPoint.k} · Inertia: {hoveredPoint.inertia}
-                    </div>
-                  )}
-                  <svg viewBox="0 0 580 240" className="w-full h-44 overflow-visible">
-                    {/* Grid lines */}
-                    <line x1="40" y1="30" x2="550" y2="30" stroke="#e2e8f0" strokeDasharray="3 3" />
-                    <line x1="40" y1="90" x2="550" y2="90" stroke="#e2e8f0" strokeDasharray="3 3" />
-                    <line x1="40" y1="150" x2="550" y2="150" stroke="#e2e8f0" strokeDasharray="3 3" />
-                    <line x1="40" y1="210" x2="550" y2="210" stroke="#cbd5e1" />
-
-                    {/* Drop line at Elbow Knee K = 4 */}
-                    <line
-                      x1={ELBOW_POINTS[2].x}
-                      y1={ELBOW_POINTS[2].y}
-                      x2={ELBOW_POINTS[2].x}
-                      y2={210}
-                      stroke="#2563eb"
-                      strokeWidth="1.5"
-                      strokeDasharray="4 4"
-                    />
-
-                    {/* Connecting Curve */}
-                    <path
-                      d="M 50 35 Q 100 70 120 80 T 190 125 T 260 160 T 330 180 T 400 195 T 470 205 T 540 212"
-                      fill="none"
-                      stroke="#2563eb"
-                      strokeWidth="2.5"
-                    />
-
-                    {/* Data Points */}
-                    {ELBOW_POINTS.map((pt) => (
-                      <g
-                        key={pt.k}
-                        className="cursor-pointer"
-                        onMouseEnter={() => setHoveredPoint(pt)}
-                        onMouseLeave={() => setHoveredPoint(null)}
-                      >
-                        {pt.isElbow && (
-                          <circle
-                            cx={pt.x}
-                            cy={pt.y}
-                            r="9"
-                            fill="#dbeafe"
-                            className="animate-pulse"
-                          />
-                        )}
-                        <circle
-                          cx={pt.x}
-                          cy={pt.y}
-                          r={pt.isElbow ? '5.5' : '4'}
-                          fill={pt.isElbow ? '#2563eb' : '#ffffff'}
-                          stroke="#2563eb"
-                          strokeWidth="2"
-                        />
-                      </g>
-                    ))}
-                  </svg>
-
-                  {/* K Axis Labels */}
-                  <div className="flex justify-between px-3 text-[11px] font-semibold text-slate-500 border-t border-slate-200 pt-1.5">
-                    {ELBOW_POINTS.map((pt) => (
-                      <span
-                        key={pt.k}
-                        className={pt.isElbow ? 'text-brand-700 font-bold' : ''}
-                      >
-                        {pt.k}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-
-                <p className="text-[10px] text-slate-400 text-center mt-2">
-                  Jumlah cluster (K) · Titik siku (*elbow*) terbentuk pada K = 4
-                </p>
-              </div>
-            ) : (
-              /* Content: Fuzzy Memberships */
-              <div className="mt-4 space-y-3">
-                {FUZZY_MEMBERSHIPS.map((fm) => (
-                  <div
-                    key={fm.dim}
-                    className="p-3 rounded-lg border border-border-subtle bg-surface-ground text-xs"
-                  >
-                    <p className="font-bold text-slate-900 mb-2">
-                      Fungsi Keanggotaan: {fm.dim}
-                    </p>
-                    <div className="grid grid-cols-3 gap-2">
-                      {fm.terms.map((t) => (
-                        <div
-                          key={t.name}
-                          className="bg-white p-2 rounded border border-slate-200 text-center"
-                        >
-                          <p className="font-semibold text-brand-700 text-[11px]">
-                            {t.name}
-                          </p>
-                          <p className="text-[10px] text-slate-500 font-mono mt-0.5">
-                            {t.range}
-                          </p>
-                          <span className="text-[9px] text-slate-400">
-                            {t.type}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-[13px]">
+        <div className="relative border border-line rounded-xl p-3.5 bg-canvas/50">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-cobalt bg-cobalt-soft px-2 py-0.5 rounded-md">
+              Tahap 01
+            </span>
+            <ArrowRight className="hidden md:block w-3.5 h-3.5 text-ink-muted/60" aria-hidden="true" />
+          </div>
+          <div className="font-display font-bold text-ink mt-2">Input Fitur RFM</div>
+          <div className="text-[12px] text-ink-muted mt-1 tabular">
+            {formatNumber(activeAnalysis.customerCount)} pelanggan
           </div>
         </div>
 
-        {/* Right Column (5 cols): Fitur RFM setelah scaling (Figma 54:7110) */}
-        <div className="lg:col-span-5 bg-white border border-border-subtle rounded-xl p-5 sm:p-6 shadow-xs flex flex-col justify-between">
-          <div>
-            <h3 className="text-[15px] font-semibold text-slate-900">
-              Fitur RFM setelah scaling
-            </h3>
-            <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
-              StandardScaler mencegah nilai Monetary mendominasi perhitungan jarak.
-            </p>
+        <div className="relative border border-line rounded-xl p-3.5 bg-canvas/50">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-cobalt bg-cobalt-soft px-2 py-0.5 rounded-md">
+              Tahap 02
+            </span>
+            <ArrowRight className="hidden md:block w-3.5 h-3.5 text-ink-muted/60" aria-hidden="true" />
+          </div>
+          <div className="font-display font-bold text-ink mt-2">
+            Pengelompokan FCM ({activeAnalysis.config?.c ?? 4} cluster)
+          </div>
+          <div className="text-[12px] text-ink-muted mt-1">
+            Derajat keanggotaan tiap cluster
+          </div>
+        </div>
 
-            {/* Feature Scaling Comparison Table (Figma 54:7117) */}
-            <div className="border border-border-subtle rounded-lg overflow-hidden mt-5 bg-white">
-              <table className="w-full text-left text-xs">
+        <div className="relative border border-line rounded-xl p-3.5 bg-canvas/50">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-tangerine-dark bg-tangerine-soft px-2 py-0.5 rounded-md">
+              Tahap 03
+            </span>
+            <ArrowRight className="hidden md:block w-3.5 h-3.5 text-ink-muted/60" aria-hidden="true" />
+          </div>
+          <div className="font-display font-bold text-ink mt-2">
+            Fungsi Keanggotaan
+          </div>
+          <div className="text-[12px] text-ink-muted mt-1">
+            3 Tingkat R/S/T dari pusat FCM
+          </div>
+        </div>
+
+        <div className="border border-line rounded-xl p-3.5 bg-canvas/50">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-cobalt bg-cobalt-soft px-2 py-0.5 rounded-md">
+            Tahap 04
+          </span>
+          <div className="font-display font-bold text-ink mt-2">
+            Penilaian FIS Mamdani
+          </div>
+          <div className="text-[12px] text-ink-muted mt-1">
+            27 aturan menjadi skor 0–100
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+
+  // Tab 2: FCM
+  const fcmTabContent = (
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+      <Card padding="p-5 space-y-4" className="xl:col-span-4 h-fit">
+        <h2 className="font-display text-[18px] font-bold text-ink">
+          Pengaturan FCM
+        </h2>
+
+        <Select
+          label="Jumlah Cluster"
+          size="md"
+          value={String(pendingC)}
+          onChange={(e) => setPendingField('c', Number(e.target.value))}
+          options={[
+            { value: '3', label: '3 Cluster' },
+            { value: '4', label: '4 Cluster' },
+          ]}
+        />
+
+        <div>
+          <div className="flex justify-between text-[12px] mb-1">
+            <label htmlFor="fcm-fuzzifier" className="font-medium text-ink">
+              Fuzzifier (m)
+            </label>
+            <span className="tabular font-semibold text-cobalt">
+              {pendingM.toFixed(1)}
+            </span>
+          </div>
+          <input
+            id="fcm-fuzzifier"
+            type="range"
+            min="1.5"
+            max="2.5"
+            step="0.1"
+            value={pendingM}
+            onChange={(e) => setPendingField('m', Number(e.target.value))}
+            className="w-full accent-[#3155E7] cursor-pointer"
+          />
+        </div>
+
+        <details className="pt-2 border-t border-line text-[12px]">
+          <summary className="cursor-pointer font-medium text-ink-muted hover:text-ink">
+            Advanced Settings
+          </summary>
+          <div className="mt-3 space-y-2 text-ink-muted tabular">
+            <div className="flex justify-between">
+              <span>Cluster fungsi keanggotaan</span>
+              <span className="text-ink">
+                {activeAnalysis.config?.mfClusters ?? 3} (Rendah/Sedang/Tinggi)
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span>Random seed</span>
+              <span className="text-ink">{activeAnalysis.config?.seed ?? 42}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Toleransi konvergensi (eps)</span>
+              <span className="text-ink">{activeAnalysis.config?.eps ?? '1e-5'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Maksimum iterasi</span>
+              <span className="text-ink">
+                {activeAnalysis.config?.maxIter ?? 300}
+              </span>
+            </div>
+          </div>
+        </details>
+
+        {simNotice && (
+          <p className="text-[12px] text-ink bg-canvas border border-line rounded-lg px-3 py-2 leading-relaxed">
+            {simNotice}
+          </p>
+        )}
+
+        <div className="pt-1">
+          <Button
+            variant="primary"
+            pill
+            size="md"
+            onClick={simulateRunModel}
+            disabled={activeAnalysis.modelStatus === 'running'}
+            className="w-full text-[13px]"
+          >
+            Jalankan Model (Simulasi)
+          </Button>
+        </div>
+      </Card>
+
+      <div className="xl:col-span-8 space-y-5">
+        {activeAnalysis.modelStatus === 'running' ? (
+          <Card padding="p-8 text-center space-y-3">
+            <div className="text-[15px] font-semibold text-ink">
+              Sedang menjalankan pemodelan FCM &amp; Mamdani...
+            </div>
+            <div className="h-2 max-w-md mx-auto rounded-full bg-canvas overflow-hidden">
+              <div className="h-full bg-cobalt w-3/4 animate-pulse rounded-full" />
+            </div>
+            <p className="text-[12px] text-ink-muted">Memproses contoh simulasi model.</p>
+          </Card>
+        ) : activeAnalysis.modelStatus === 'failed' ? (
+          <div
+            role="alert"
+            className="bg-surface border border-red-200 rounded-2xl p-6 space-y-2"
+          >
+            <h3 className="font-display text-[16px] font-bold text-red-800">
+              Pemodelan Gagal
+            </h3>
+            <p className="text-[13px] text-red-700 leading-relaxed">
+              Proses pemodelan tidak berhasil diselesaikan. Silakan periksa pengaturan parameter lalu jalankan ulang.
+            </p>
+          </div>
+        ) : !mDone || !activeAnalysis.clusters || !activeAnalysis.evaluation ? (
+          <Card padding="p-8 text-center">
+            <h3 className="font-display text-[16px] font-bold text-ink">
+              Model Belum Dijalankan
+            </h3>
+            <p className="text-[13px] text-ink-muted mt-1">
+              Klik <strong className="text-ink">Jalankan Model (Simulasi)</strong> untuk melihat pusat cluster dan kurva konvergensi.
+            </p>
+          </Card>
+        ) : (
+          <>
+            <Card padding="p-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+                <h2 className="font-display text-[18px] font-bold text-ink">
+                  Kurva Konvergensi
+                </h2>
+                <span className="text-[12px] text-ink-muted tabular">
+                  Konvergen dalam {activeAnalysis.evaluation.iterations} iterasi
+                </span>
+              </div>
+              <LineTrendChart
+                labels={activeAnalysis.evaluation.convergenceLabels}
+                data={activeAnalysis.evaluation.convergence}
+                xAxisLabel="Iterasi"
+                ariaLabel="Kurva konvergensi fungsi objektif FCM"
+              />
+            </Card>
+
+            <Card
+              padding="p-0"
+              header={
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="font-display text-[15px] font-bold text-ink">
+                    Pusat Cluster FCM (Skala RFM Asli)
+                  </h3>
+                  <span className="text-[12px] text-ink-muted">
+                    Ditampilkan sebagai penanda pusat segmen pada scatter plot
+                  </span>
+                </div>
+              }
+            >
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-[13px] tabular">
+                  <thead>
+                    <tr className="border-b border-line text-[12px] text-ink-muted">
+                      <th scope="col" className="py-2.5 px-5 font-medium">
+                        Cluster &amp; Segmen
+                      </th>
+                      <th scope="col" className="py-2.5 px-4 font-medium text-right">
+                        Recency (hari)
+                      </th>
+                      <th scope="col" className="py-2.5 px-4 font-medium text-right">
+                        Frequency (invoice)
+                      </th>
+                      <th scope="col" className="py-2.5 px-5 font-medium text-right">
+                        Monetary (GBP)
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {activeAnalysis.clusters.map((cl, idx) => (
+                      <tr key={cl.code}>
+                        <td className="py-2.5 px-5 font-medium text-ink">
+                          <span
+                            className="inline-block w-2 h-2 rounded-full mr-2"
+                            style={{ backgroundColor: getClusterColor(idx) }}
+                            aria-hidden="true"
+                          />
+                          {cl.segment} ({cl.code})
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          {cl.center.recency}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          {cl.center.frequency}
+                        </td>
+                        <td className="py-2.5 px-5 text-right">
+                          {formatGBP(cl.center.monetary)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </>
+        )}
+      </div>
+    </div>
+  );
+
+  // Tab 3: Mamdani
+  const hasMF = mDone && Boolean(activeAnalysis.mfPeaks);
+  let mfChartProps = null;
+  if (mfVar === 'output') {
+    mfChartProps = {
+      maxX: 100,
+      xAxisTitle: 'Skor Loyalitas (0–100)',
+      series: OUTPUT_MF_SERIES,
+      note: 'Output Loyalitas (0–100) dengan lima tingkat penilaian.',
+    };
+  } else if (hasMF) {
+    const [dMin, dMax] = activeAnalysis.mfDomains[mfVar];
+    const [pLow, pMid, pHigh] = activeAnalysis.mfPeaks[mfVar];
+    mfChartProps = {
+      maxX: dMax,
+      xAxisTitle:
+        mfVar === 'recency'
+          ? 'Recency (hari)'
+          : mfVar === 'frequency'
+          ? 'Frequency (invoice unik)'
+          : 'Monetary (GBP, dibatasi p99)',
+      series: [
+        {
+          label: 'Rendah',
+          color: '#F58A42',
+          points: [
+            { x: dMin, y: 1 },
+            { x: pLow, y: 1 },
+            { x: pMid, y: 0 },
+          ],
+        },
+        {
+          label: 'Sedang',
+          color: '#0D9488',
+          points: [
+            { x: pLow, y: 0 },
+            { x: pMid, y: 1 },
+            { x: pHigh, y: 0 },
+          ],
+        },
+        {
+          label: 'Tinggi',
+          color: '#3155E7',
+          points: [
+            { x: pMid, y: 0 },
+            { x: pHigh, y: 1 },
+            { x: dMax, y: 1 },
+          ],
+        },
+      ],
+      note: `Titik referensi pusat FCM: Rendah = ${pLow}, Sedang = ${pMid}, Tinggi = ${pHigh}.`,
+    };
+  }
+
+  const activeConsequent = mamdaniConsequent(ruleRec, selRule.freq, selRule.mon);
+
+  const mamdaniTabContent = (
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+      {/* Left: Membership Function Chart */}
+      <Card padding="p-5" className="xl:col-span-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h2 className="font-display text-[18px] font-bold text-ink">
+              Fungsi Keanggotaan (MF)
+            </h2>
+            <p className="text-[12px] text-ink-muted mt-0.5">
+              {hasMF
+                ? 'Titik puncak diturunkan dari pusat cluster FCM'
+                : 'Tersedia setelah model FCM dijalankan'}
+            </p>
+          </div>
+          <SegmentedControl
+            shape="rounded"
+            size="xs"
+            ariaLabel="Pilih variabel fungsi keanggotaan"
+            value={mfVar}
+            onChange={setMfVar}
+            options={[
+              { value: 'recency', label: 'Recency' },
+              { value: 'frequency', label: 'Frequency' },
+              { value: 'monetary', label: 'Monetary' },
+              { value: 'output', label: 'Output' },
+            ]}
+          />
+        </div>
+
+        {!hasMF && mfVar !== 'output' ? (
+          <div className="h-64 flex flex-col items-center justify-center text-center border border-dashed border-line rounded-lg p-6">
+            <div className="text-[14px] font-medium text-ink">
+              Fungsi Keanggotaan Input Belum Tersedia
+            </div>
+            <p className="text-[12.5px] text-ink-muted mt-1 max-w-sm leading-relaxed">
+              Karena fungsi keanggotaan Rendah, Sedang, dan Tinggi diturunkan dari pusat FCM, jalankan model terlebih dahulu pada tab FCM.
+            </p>
+          </div>
+        ) : (
+          mfChartProps && (
+            <>
+              <LinearMfChart
+                series={mfChartProps.series}
+                maxX={mfChartProps.maxX}
+                xAxisTitle={mfChartProps.xAxisTitle}
+              />
+              <p className="mt-3 text-[12px] text-ink-muted tabular">
+                {mfChartProps.note}
+              </p>
+            </>
+          )
+        )}
+      </Card>
+
+      {/* Right: 27 Rules Mamdani Matrix */}
+      <Card
+        padding="p-5 flex flex-col justify-between"
+        className="xl:col-span-6"
+      >
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h2 className="font-display text-[18px] font-bold text-ink">
+                Aturan Mamdani
+              </h2>
+              <p className="text-[12px] text-ink-muted mt-0.5">
+                Pilih kondisi Recency lalu klik sel untuk membaca aturan
+              </p>
+            </div>
+            <SegmentedControl
+              shape="rounded"
+              size="xs"
+              ariaLabel="Pilih kondisi Recency aturan Mamdani"
+              value={ruleRec}
+              onChange={setRuleRec}
+              options={[
+                { value: 'Rendah', label: 'R: Rendah' },
+                { value: 'Sedang', label: 'R: Sedang' },
+                { value: 'Tinggi', label: 'R: Tinggi' },
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-4 gap-2 text-center text-[12px]">
+            <div className="text-ink-muted text-[11px] leading-tight self-end pb-1">
+              Monetary / Frequency
+            </div>
+            {['Rendah', 'Sedang', 'Tinggi'].map((f) => (
+              <div key={f} className="font-medium text-ink pb-1">
+                {f}
+              </div>
+            ))}
+
+            {['Tinggi', 'Sedang', 'Rendah'].map((mon) => (
+              <div key={mon} className="contents">
+                <div className="font-medium text-ink flex items-center justify-end pr-2">
+                  {mon}
+                </div>
+                {['Rendah', 'Sedang', 'Tinggi'].map((freq) => {
+                  const cons = mamdaniConsequent(ruleRec, freq, mon);
+                  const isSel = selRule.freq === freq && selRule.mon === mon;
+                  const style = LEVEL_STYLES[cons] || LEVEL_STYLES.Sedang;
+                  return (
+                    <button
+                      key={`${mon}-${freq}`}
+                      type="button"
+                      onClick={() => setSelRule({ freq, mon })}
+                      className={`py-3 px-2 rounded-lg text-[12px] font-medium border transition-all cursor-pointer ${
+                        style.badge
+                      } ${isSel ? 'ring-2 ring-offset-1 ring-ink' : ''}`}
+                    >
+                      {cons}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-4 p-3 rounded-lg bg-canvas border border-line text-[13px] text-ink">
+          Jika Recency <strong>{ruleRec}</strong>, Frequency{' '}
+          <strong>{selRule.freq}</strong>, dan Monetary{' '}
+          <strong>{selRule.mon}</strong>, maka Loyalitas ={' '}
+          <span className="text-cobalt font-semibold">{activeConsequent}</span>.
+        </div>
+      </Card>
+    </div>
+  );
+
+  // Tab 4: Evaluation
+  const ev = activeAnalysis.evaluation;
+  const evaluationTabContent =
+    !mDone || !ev ? (
+      <Card padding="p-8 text-center">
+        <h3 className="font-display text-[16px] font-bold text-ink">
+          Belum Ada Metrik Evaluasi
+        </h3>
+        <p className="text-[13px] text-ink-muted mt-1">
+          Jalankan model terlebih dahulu untuk melihat evaluasi validitas cluster dan skor loyalitas.
+        </p>
+      </Card>
+    ) : (
+      <div className="space-y-5">
+        <Card padding="p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="font-display text-[18px] font-bold text-ink">
+              Evaluasi Validitas Cluster FCM
+            </h2>
+            <span className="text-[12px] text-ink-muted tabular">
+              Contoh evaluasi ({activeAnalysis.config.c} Cluster, m ={' '}
+              {activeAnalysis.config.m})
+            </span>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 tabular">
+            {[
+              ['FPC', ev.fpc, '↑ lebih tinggi baik', 'Mengukur ketegasan pembagian cluster'],
+              ['Partition Entropy', ev.pe, '↓ lebih rendah baik', 'Mengukur tingkat ketidakpastian partisi'],
+              ['Xie-Beni Index', ev.xieBeni, '↓ lebih rendah baik', 'Rasio kepadatan terhadap jarak antar-pusat'],
+              ['Silhouette Score', ev.silhouette, '↑ lebih tinggi baik', 'Kecocokan anggota dengan cluster dominan'],
+              ['Davies-Bouldin', ev.dbi, '↓ lebih rendah baik', 'Tingkat kemiripan antar-cluster'],
+            ].map(([name, val, dir, desc], idx) =>
+              idx === 0 ? (
+                <div key={name} className="bento-featured p-4">
+                  <div className="text-[12px] font-medium text-blue-100">
+                    {name}
+                  </div>
+                  <div className="font-kpi text-[26px] text-white mt-1.5">
+                    {formatDecimal(val, 3)}
+                  </div>
+                  <div className="text-[11px] text-blue-200 mt-0.5">{dir}</div>
+                  <div className="text-[11px] text-blue-100/90 mt-1.5 leading-snug">
+                    {desc}
+                  </div>
+                </div>
+              ) : (
+                <div
+                  key={name}
+                  className="border border-line rounded-2xl p-4 bg-shell"
+                >
+                  <div className="text-[12px] font-medium text-ink">{name}</div>
+                  <div className="font-kpi text-[24px] text-ink mt-1.5">
+                    {formatDecimal(val, 3)}
+                  </div>
+                  <div className="text-[11px] text-cobalt mt-0.5">{dir}</div>
+                  <div className="text-[11px] text-ink-muted mt-1.5 leading-snug">
+                    {desc}
+                  </div>
+                </div>
+              )
+            )}
+          </div>
+        </Card>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <Card
+            padding="p-0"
+            header={
+              <h3 className="font-display text-[16px] font-bold text-ink">
+                Perbandingan Jumlah Cluster
+              </h3>
+            }
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[13px] tabular">
                 <thead>
-                  <tr className="bg-surface-ground border-b border-border-subtle text-[11px] font-semibold text-slate-500">
-                    <th className="py-2.5 px-3">Fitur</th>
-                    <th className="py-2.5 px-3">Sebelum</th>
-                    <th className="py-2.5 px-3">Sesudah</th>
+                  <tr className="border-b border-line text-[12px] text-ink-muted">
+                    <th scope="col" className="py-2.5 px-5 font-medium">Cluster</th>
+                    <th scope="col" className="py-2.5 px-3 font-medium text-right">FPC ↑</th>
+                    <th scope="col" className="py-2.5 px-3 font-medium text-right">PE ↓</th>
+                    <th scope="col" className="py-2.5 px-3 font-medium text-right">XB ↓</th>
+                    <th scope="col" className="py-2.5 px-3 font-medium text-right">Sil ↑</th>
+                    <th scope="col" className="py-2.5 px-5 font-medium text-right">DBI ↓</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border-subtle font-mono text-[11px] text-slate-700">
-                  {SCALING_FEATURES.map((f) => (
-                    <tr key={f.feature} className="hover:bg-slate-50/60">
-                      <td className="py-3 px-3 font-sans font-bold text-slate-800">
-                        {f.feature}
-                      </td>
-                      <td className="py-3 px-3 text-slate-500">{f.before}</td>
-                      <td className="py-3 px-3 font-semibold text-brand-700">
-                        {f.after}
-                      </td>
-                    </tr>
-                  ))}
+                <tbody className="divide-y divide-line">
+                  {ev.sweep.map((row) => {
+                    const isActive = row.c === activeAnalysis.config.c;
+                    return (
+                      <tr
+                        key={row.c}
+                        className={
+                          isActive ? 'bg-cobalt-soft/60 font-medium text-ink' : ''
+                        }
+                      >
+                        <td
+                          className={`py-2.5 px-5 ${
+                            isActive ? 'text-cobalt' : ''
+                          }`}
+                        >
+                          {row.c} Cluster
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {formatDecimal(row.fpc, 3)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {formatDecimal(row.pe, 3)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {formatDecimal(row.xb, 3)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {formatDecimal(row.sil, 3)}
+                        </td>
+                        <td className="py-2.5 px-5 text-right">
+                          {formatDecimal(row.dbi, 3)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
+          </Card>
 
-            {/* Green Badge Box (Figma 54:7158) */}
-            <div className="bg-emerald-50/80 border border-emerald-200/60 rounded-lg p-2.5 flex items-center gap-2.5 mt-4">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <p className="text-[11px] text-emerald-800 font-medium leading-snug">
-                Skala fitur tetap seimbang setelah transformasi.
-              </p>
+          <Card padding="p-5">
+            <h3 className="font-display text-[16px] font-bold text-ink">
+              Evaluasi Skor Loyalitas Mamdani
+            </h3>
+            <div className="mt-3 space-y-2.5 text-[13px] tabular">
+              <div className="flex justify-between py-2 border-b border-line gap-3">
+                <span className="text-ink-muted">
+                  Korelasi Spearman vs Recency
+                </span>
+                <span className="font-semibold text-ink">
+                  {formatDecimal(ev.mamdani.spearmanR, 2)} (arah negatif)
+                </span>
+              </div>
+              <div className="flex justify-between py-2 border-b border-line gap-3">
+                <span className="text-ink-muted">
+                  Korelasi Spearman vs Frequency
+                </span>
+                <span className="font-semibold text-ink">
+                  +{formatDecimal(ev.mamdani.spearmanF, 2)} (arah positif)
+                </span>
+              </div>
+              <div className="flex justify-between py-2 border-b border-line gap-3">
+                <span className="text-ink-muted">
+                  Korelasi Spearman vs Monetary
+                </span>
+                <span className="font-semibold text-ink">
+                  +{formatDecimal(ev.mamdani.spearmanM, 2)} (arah positif)
+                </span>
+              </div>
+              <div className="flex justify-between py-2 border-b border-line gap-3">
+                <span className="text-ink-muted">
+                  Uji Sensitivitas Parameter (±10%)
+                </span>
+                <span className="font-semibold text-ink">
+                  {ev.mamdani.sensitivityShiftPct}% pelanggan berubah level
+                </span>
+              </div>
+              <div className="flex justify-between py-2 border-b border-line gap-3">
+                <span className="text-ink-muted">
+                  Cakupan Aturan (≥ 1 aturan aktif)
+                </span>
+                <span className="font-semibold text-cobalt">
+                  {ev.mamdani.ruleCoveragePct}%
+                </span>
+              </div>
+              <div className="flex justify-between py-2 gap-3">
+                <span className="text-ink-muted">Rentang Skor Aktual</span>
+                <span className="font-semibold text-ink">
+                  {ev.mamdani.minScore} – {ev.mamdani.maxScore}
+                </span>
+              </div>
             </div>
-          </div>
+          </Card>
         </div>
       </div>
+    );
 
-      {/* ── Interpretasi Card (Figma 54:7167) ── */}
-      <div className="bg-white border border-border-subtle rounded-xl p-4 sm:px-5 sm:py-3.5 shadow-xs flex items-start gap-3">
-        <div className="w-7 h-7 rounded-lg bg-blue-50 text-brand-600 flex items-center justify-center shrink-0 mt-0.5">
-          <Info className="w-4 h-4" />
-        </div>
-        <div>
-          <h4 className="text-xs font-bold text-slate-900">
-            Interpretasi
-          </h4>
-          <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-            K = 4 menyeimbangkan kekompakan cluster dan kegunaan segmen bisnis. Nilai Silhouette Score (0.62) dan DBI (0.74) menunjukkan pemisahan yang memadai untuk dilanjutkan ke klasifikasi segmen pelanggan.
-          </p>
-        </div>
-      </div>
+  const badgeVariant = mDone
+    ? 'success'
+    : activeAnalysis.modelStatus === 'failed'
+    ? 'danger'
+    : 'warning';
+
+  return (
+    <div className="space-y-6 page-animate">
+      <PageHeader
+        title="Fuzzy Model"
+        description={
+          <>
+            Konfigurasi dan evaluasi segmentasi Fuzzy C-Means serta penilaian loyalitas FIS Mamdani untuk{' '}
+            <strong className="text-ink font-semibold">
+              {activeAnalysis.filename}
+            </strong>
+            .
+          </>
+        }
+        actions={
+          <Badge variant={badgeVariant} dot>
+            {modelStatusLabel(activeAnalysis.modelStatus)}
+          </Badge>
+        }
+      />
+
+      <Tabs
+        variant="underline"
+        value={activeTab}
+        onChange={setActiveTab}
+        items={[
+          { value: 'overview', label: 'Model Overview', content: overviewTabContent },
+          { value: 'fcm', label: 'FCM', content: fcmTabContent },
+          { value: 'mamdani', label: 'Mamdani', content: mamdaniTabContent },
+          { value: 'evaluation', label: 'Evaluation', content: evaluationTabContent },
+        ]}
+      />
     </div>
   );
 }
