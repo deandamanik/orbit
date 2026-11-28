@@ -1,85 +1,367 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { buildDefaultAnalyses } from '../data/mockAnalyses';
+import { buildAnalysisRecord, toAnalysisSummary } from '../lib/adapters';
+import { analysesApi } from '../lib/endpoints';
+import { downloadBlob } from '../lib/format';
 import { AnalysisContext } from './useAnalysis';
+import { useAuth } from './useAuth';
+
+const ACTIVE_ANALYSIS_KEY = 'orbit_active_analysis_id';
+
+function readStoredActiveId() {
+  try {
+    return window.localStorage.getItem(ACTIVE_ANALYSIS_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function storeActiveId(id) {
+  try {
+    if (id) window.localStorage.setItem(ACTIVE_ANALYSIS_KEY, id);
+    else window.localStorage.removeItem(ACTIVE_ANALYSIS_KEY);
+  } catch {
+    // Abaikan storage yang diblokir.
+  }
+}
+
+const optional = (promise) =>
+  promise.catch((err) => (err.status === 409 ? null : Promise.reject(err)));
+
+async function fetchAnalysisParts(id) {
+  const [overview, dashboard, eda] = await Promise.all([
+    analysesApi.overview(id),
+    analysesApi.dashboard(id),
+    optional(analysesApi.eda(id)),
+  ]);
+
+  let segments = null;
+  if (overview.model_status === undefined) {
+    const probed = await optional(analysesApi.segments(id));
+    if (probed?.status !== 'completed') {
+      return { overview, dashboard, eda, segments: probed, mf: null, rules: null, evaluation: null };
+    }
+    segments = probed;
+  } else if (overview.model_status !== 'completed') {
+    return { overview, dashboard, eda, segments: null, mf: null, rules: null, evaluation: null };
+  }
+
+  const [segData, mf, rules, evaluation] = await Promise.all([
+    segments ? Promise.resolve(segments) : analysesApi.segments(id),
+    analysesApi.membershipFunctions(id),
+    analysesApi.rules(id),
+    analysesApi.evaluation(id),
+  ]);
+  return { overview, dashboard, eda, segments: segData, mf, rules, evaluation };
+}
 
 export function AnalysisProvider({ children }) {
-  const [analyses, setAnalyses] = useState(buildDefaultAnalyses);
-  const [activeAnalysisId, setActiveAnalysisId] = useState('ana_uci_01');
+  const { user, role, isAuthenticated, isChecking } = useAuth();
+  const isAnalyst = isAuthenticated && !isChecking && role === 'analyst';
+  const currentUserKey = isAnalyst ? `${user?.id ?? ''}:${user?.email ?? ''}` : '';
+
+  const [state, setState] = useState({
+    ownerKey: '',
+    summaries: [],
+    details: {},
+    listStatus: 'idle',
+    listError: '',
+    listLoadedOnce: false,
+    detailState: { id: null, status: 'idle', error: '' },
+    runState: { id: null, error: '' },
+  });
+  const [activeAnalysisId, setActiveAnalysisId] = useState(readStoredActiveId);
   const [uploadInputType, setUploadInputType] = useState('raw');
-  const [selectedCustomerId, setSelectedCustomerId] = useState('12346');
+  const [selectedCustomerId, setSelectedCustomerId] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
+
   const toastTimerRef = useRef(null);
+  const listRequestRef = useRef(0);
+  const detailRequestRef = useRef(0);
+  const ownerKeyRef = useRef(currentUserKey);
 
   useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    };
-  }, []);
+    ownerKeyRef.current = currentUserKey;
+  }, [currentUserKey]);
+
+  useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
 
   const showToast = useCallback((message) => {
     setToastMessage(message);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToastMessage('');
-      toastTimerRef.current = null;
-    }, 3600);
+    window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(''), 4200);
   }, []);
 
   const dismissToast = useCallback(() => {
-    if (toastTimerRef.current) {
-      window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
-    }
+    window.clearTimeout(toastTimerRef.current);
     setToastMessage('');
   }, []);
 
-  const activeAnalysis = useMemo(
-    () => analyses.find((item) => item.id === activeAnalysisId) || analyses[0] || null,
-    [analyses, activeAnalysisId]
-  );
+  const refreshAnalyses = useCallback(async () => {
+    const owner = ownerKeyRef.current;
+    if (!owner) return [];
+    const reqId = ++listRequestRef.current;
 
-  const selectAnalysis = useCallback(
-    (analysisId) => {
-      setActiveAnalysisId(analysisId);
-      const target = analyses.find((item) => item.id === analysisId);
-      setSelectedCustomerId(target?.customers?.[0]?.id ?? null);
-    },
-    [analyses]
-  );
+    try {
+      const items = (await analysesApi.list()).map(toAnalysisSummary);
+      if (reqId !== listRequestRef.current || ownerKeyRef.current !== owner) return [];
 
-  const addAnalysis = useCallback((analysisRecord) => {
-    setAnalyses((prev) => [analysisRecord, ...prev]);
-    setActiveAnalysisId(analysisRecord.id);
-    setSelectedCustomerId(analysisRecord.customers?.[0]?.id ?? null);
+      setState((prev) => {
+        const sameOwner = prev.ownerKey === owner;
+        return {
+          ownerKey: owner,
+          summaries: items,
+          details: sameOwner ? prev.details : {},
+          listStatus: 'ready',
+          listError: '',
+          listLoadedOnce: true,
+          detailState: sameOwner ? prev.detailState : { id: null, status: 'idle', error: '' },
+          runState: sameOwner ? prev.runState : { id: null, error: '' },
+        };
+      });
+
+      setActiveAnalysisId((current) => {
+        const next = items.some((a) => a.id === current) ? current : items[0]?.id ?? null;
+        storeActiveId(next);
+        return next;
+      });
+      return items;
+    } catch (err) {
+      if (reqId === listRequestRef.current && ownerKeyRef.current === owner) {
+        setState((prev) => ({
+          ...prev,
+          ownerKey: owner,
+          summaries: prev.ownerKey === owner ? prev.summaries : [],
+          details: prev.ownerKey === owner ? prev.details : {},
+          listStatus: 'error',
+          listError: err.message || 'Gagal memuat daftar analisis.',
+          listLoadedOnce: prev.ownerKey === owner ? prev.listLoadedOnce : false,
+        }));
+      }
+      throw err;
+    }
   }, []);
 
+  const handleRetryList = useCallback(() => {
+    setState((prev) => ({ ...prev, listStatus: 'loading', listError: '' }));
+    return refreshAnalyses();
+  }, [refreshAnalyses]);
+
+  const loadAnalysisDetail = useCallback(async (id, targetSummary = null) => {
+    const owner = ownerKeyRef.current;
+    if (!id || !owner) return null;
+    const reqId = ++detailRequestRef.current;
+
+    try {
+      const parts = await fetchAnalysisParts(id);
+      if (reqId !== detailRequestRef.current || ownerKeyRef.current !== owner) return null;
+
+      let resultRecord = null;
+      setState((prev) => {
+        const base =
+          targetSummary ||
+          prev.summaries.find((s) => s.id === id) ||
+          toAnalysisSummary({
+            analysis_id: id,
+            filename: parts.overview.filename,
+            created_at: parts.overview.created_at,
+            source: parts.overview.source,
+            raw_rows: parts.overview.raw_rows,
+            clean_rows: parts.overview.clean_rows,
+            model_status: parts.overview.model_status,
+          });
+        const record = buildAnalysisRecord(base, parts);
+        resultRecord = record;
+        return {
+          ...prev,
+          details: { ...(prev.ownerKey === owner ? prev.details : {}), [id]: record },
+          detailState: { id, status: 'ready', error: '' },
+        };
+      });
+      return resultRecord;
+    } catch (err) {
+      if (reqId === detailRequestRef.current && ownerKeyRef.current === owner) {
+        setState((prev) => ({
+          ...prev,
+          detailState: { id, status: 'error', error: err.message || 'Gagal memuat detail analisis.' },
+        }));
+      }
+      return null;
+    }
+  }, []);
+
+  // Muat daftar analisis saat Analyst masuk; state session lama otomatis terisolasi per ownerKey.
+  const ownerListLoaded = state.ownerKey === currentUserKey && state.listLoadedOnce;
+  useEffect(() => {
+    if (!isAnalyst || ownerListLoaded) return;
+    if (state.ownerKey === currentUserKey && state.listStatus === 'error') return;
+    refreshAnalyses().catch(() => {});
+  }, [isAnalyst, ownerListLoaded, state.ownerKey, state.listStatus, currentUserKey, refreshAnalyses]);
+
+  // Muat detail analisis aktif sekali per analysis_id, lalu simpan di cache state.details.
+  const currentSummaries = useMemo(
+    () => (isAnalyst && state.ownerKey === currentUserKey ? state.summaries : []),
+    [isAnalyst, state.ownerKey, state.summaries, currentUserKey]
+  );
+  const currentDetails = useMemo(
+    () => (isAnalyst && state.ownerKey === currentUserKey ? state.details : {}),
+    [isAnalyst, state.ownerKey, state.details, currentUserKey]
+  );
+
+  const activeSummary = currentSummaries.find((s) => s.id === activeAnalysisId) || null;
+  const activeDetailLoaded = Boolean(currentDetails[activeAnalysisId]);
+
+  useEffect(() => {
+    if (!isAnalyst || !activeSummary || activeDetailLoaded) return;
+    if (state.detailState.id === activeAnalysisId && state.detailState.status === 'error') return;
+    loadAnalysisDetail(activeAnalysisId, activeSummary);
+  }, [
+    isAnalyst,
+    activeSummary,
+    activeDetailLoaded,
+    activeAnalysisId,
+    state.detailState.id,
+    state.detailState.status,
+    loadAnalysisDetail,
+  ]);
+
+  const selectAnalysis = useCallback((analysisId) => {
+    setActiveAnalysisId(analysisId);
+    storeActiveId(analysisId);
+    setSelectedCustomerId(null);
+    setState((prev) => ({
+      ...prev,
+      detailState: prev.detailState.id === analysisId ? prev.detailState : { id: null, status: 'idle', error: '' },
+    }));
+  }, []);
+
+  const retryActiveDetail = useCallback(() => {
+    if (!activeAnalysisId) return;
+    setState((prev) => ({ ...prev, detailState: { id: activeAnalysisId, status: 'loading', error: '' } }));
+    loadAnalysisDetail(activeAnalysisId);
+  }, [activeAnalysisId, loadAnalysisDetail]);
+
+  /** Kompatibilitas untuk halaman kontributor yang memperbarui status/config lokal secara inkremental. */
   const updateAnalysis = useCallback((analysisId, updater) => {
-    setAnalyses((prev) =>
-      prev.map((item) => {
-        if (item.id !== analysisId) return item;
-        return typeof updater === 'function' ? updater(item) : { ...item, ...updater };
-      })
-    );
+    setState((prev) => {
+      const apply = (item) =>
+        typeof updater === 'function' ? updater(item) : { ...item, ...updater };
+      return {
+        ...prev,
+        summaries: prev.summaries.map((item) => (item.id === analysisId ? apply(item) : item)),
+        details: prev.details[analysisId]
+          ? { ...prev.details, [analysisId]: apply(prev.details[analysisId]) }
+          : prev.details,
+      };
+    });
   }, []);
 
-  const removeAnalysis = useCallback(
-    (analysisId) => {
-      const next = analyses.filter((item) => item.id !== analysisId);
-      setAnalyses(next);
-      if (activeAnalysisId === analysisId) {
-        const fallback = next[0] || null;
-        setActiveAnalysisId(fallback?.id ?? null);
-        setSelectedCustomerId(fallback?.customers?.[0]?.id ?? null);
+  const uploadDataset = useCallback(
+    async ({ file, inputType, onProgress, signal }) => {
+      const upload = inputType === 'rfm' ? analysesApi.importRfm : analysesApi.uploadTransactions;
+      const created = await upload(file, { onProgress, signal });
+      await refreshAnalyses();
+      selectAnalysis(created.analysis_id);
+      return created;
+    },
+    [refreshAnalyses, selectAnalysis]
+  );
+
+  const runModel = useCallback(
+    async (analysisId, { c, m }) => {
+      setState((prev) => ({ ...prev, runState: { id: analysisId, error: '' } }));
+      try {
+        await analysesApi.run(analysisId, { c, m });
+        setState((prev) => {
+          const nextDetails = { ...prev.details };
+          delete nextDetails[analysisId];
+          return { ...prev, details: nextDetails };
+        });
+        await refreshAnalyses();
+        const record = await loadAnalysisDetail(analysisId);
+        setState((prev) => ({ ...prev, runState: { id: null, error: '' } }));
+        return record;
+      } catch (err) {
+        setState((prev) => ({
+          ...prev,
+          runState: { id: null, error: err.message, failedId: analysisId },
+        }));
+        throw err;
       }
     },
+    [refreshAnalyses, loadAnalysisDetail]
+  );
+
+  const exportAnalysis = useCallback(async (analysisId, format) => {
+    const { blob, filename } = await analysesApi.exportFile(analysisId, format);
+    downloadBlob(blob, filename);
+    return filename;
+  }, []);
+
+  const currentRunState = useMemo(
+    () => (isAnalyst && state.ownerKey === currentUserKey ? state.runState : { id: null, error: '' }),
+    [isAnalyst, state.ownerKey, state.runState, currentUserKey]
+  );
+
+  const analyses = useMemo(
+    () =>
+      currentSummaries.map((summary) => {
+        const merged = currentDetails[summary.id]
+          ? { ...summary, ...currentDetails[summary.id] }
+          : summary;
+        if (currentRunState.id === summary.id) return { ...merged, modelStatus: 'running' };
+        if (currentRunState.failedId === summary.id && merged.modelStatus !== 'completed') {
+          return { ...merged, modelStatus: 'failed', modelError: currentRunState.error };
+        }
+        return merged;
+      }),
+    [currentSummaries, currentDetails, currentRunState]
+  );
+
+  const activeAnalysis = useMemo(
+    () => analyses.find((item) => item.id === activeAnalysisId) || null,
     [analyses, activeAnalysisId]
   );
+
+  const listStatus =
+    isAnalyst && state.ownerKey === currentUserKey
+      ? state.listStatus === 'idle' && !state.listLoadedOnce
+        ? 'loading'
+        : state.listStatus
+      : isAnalyst
+      ? 'loading'
+      : 'idle';
+
+  const activeDetailStatus = !activeAnalysis
+    ? 'idle'
+    : activeAnalysis.isDetailLoaded
+    ? 'ready'
+    : state.ownerKey === currentUserKey && state.detailState.id === activeAnalysisId
+    ? state.detailState.status === 'error'
+      ? 'error'
+      : 'loading'
+    : 'loading';
 
   const value = useMemo(
     () => ({
       analyses,
       activeAnalysisId,
       activeAnalysis,
+      listStatus,
+      listError: state.ownerKey === currentUserKey ? state.listError : '',
+      listLoadedOnce: isAnalyst && state.ownerKey === currentUserKey && state.listLoadedOnce,
+      detailStatus: activeDetailStatus,
+      detailError:
+        state.ownerKey === currentUserKey && state.detailState.id === activeAnalysisId
+          ? state.detailState.error
+          : '',
+      isModelRunning: Boolean(currentRunState.id),
+      refreshAnalyses: handleRetryList,
+      retryActiveDetail,
+      selectAnalysis,
+      updateAnalysis,
+      uploadDataset,
+      runModel,
+      exportAnalysis,
       uploadInputType,
       setUploadInputType,
       selectedCustomerId,
@@ -87,30 +369,31 @@ export function AnalysisProvider({ children }) {
       toastMessage,
       showToast,
       dismissToast,
-      selectAnalysis,
-      addAnalysis,
-      updateAnalysis,
-      removeAnalysis,
     }),
     [
       analyses,
       activeAnalysisId,
       activeAnalysis,
+      listStatus,
+      state,
+      currentUserKey,
+      isAnalyst,
+      activeDetailStatus,
+      currentRunState.id,
+      handleRetryList,
+      retryActiveDetail,
+      selectAnalysis,
+      updateAnalysis,
+      uploadDataset,
+      runModel,
+      exportAnalysis,
       uploadInputType,
       selectedCustomerId,
       toastMessage,
       showToast,
       dismissToast,
-      selectAnalysis,
-      addAnalysis,
-      updateAnalysis,
-      removeAnalysis,
     ]
   );
 
-  return (
-    <AnalysisContext.Provider value={value}>
-      {children}
-    </AnalysisContext.Provider>
-  );
+  return <AnalysisContext.Provider value={value}>{children}</AnalysisContext.Provider>;
 }

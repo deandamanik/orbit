@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { History, Plus, Search } from 'lucide-react';
 import { Button, Card, EmptyState, PageHeader, Select } from '../components/ui';
 import { useAnalysis } from '../context/useAnalysis';
-import { formatNumber, modelStatusLabel } from '../data/mockAnalyses';
+import { formatNumber, modelStatusLabel } from '../lib/format';
 
 export default function HistoryPage() {
   const navigate = useNavigate();
