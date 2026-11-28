@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Cpu } from 'lucide-react';
 import {
@@ -8,111 +8,89 @@ import {
   EmptyState,
   Input,
   PageHeader,
-  SegmentedControl,
-  Select,
 } from '../components/ui';
 import { useAnalysis } from '../context/useAnalysis';
+import { useAuth } from '../context/useAuth';
+import { requestBackend } from '../lib/backendApi';
 import {
   LEVEL_STYLES,
-  deriveRuleIllustration,
   formatAnalysisTitle,
   formatDecimal,
   getClusterColor,
 } from '../data/mockAnalyses';
 
-const LEVEL_RANGES = {
-  'Sangat Rendah': '0 – 19,9',
-  Rendah: '20 – 39,9',
-  Sedang: '40 – 59,9',
-  Tinggi: '60 – 79,9',
-  'Sangat Tinggi': '80 – 100',
-};
-
-function buildIllustrativePrediction(modelAna, { recency, frequency, monetary }) {
-  const clusters = modelAna.clusters || [];
-  const ruleInfo = deriveRuleIllustration(
-    { recency, frequency, monetary },
-    modelAna.mfPeaks
-  );
-  const level = ruleInfo?.cons || 'Sedang';
-
-  let domIdx = 0;
-  if (clusters.length === 3) {
-    domIdx =
-      level === 'Sangat Tinggi' || level === 'Tinggi'
-        ? 0
-        : level === 'Sedang'
-        ? 1
-        : 2;
-  } else if (clusters.length >= 4) {
-    domIdx =
-      level === 'Sangat Tinggi'
-        ? 0
-        : level === 'Tinggi'
-        ? 1
-        : level === 'Sedang'
-        ? 2
-        : 3;
-  }
-
-  const weights = clusters.map((_, idx) =>
-    idx === domIdx ? 0.68 : 0.32 / Math.max(1, clusters.length - 1)
-  );
-  const domCluster = clusters[domIdx] || clusters[0];
-
-  return {
-    segment: domCluster.segment,
-    domIdx,
-    mu: weights,
-    scoreLabel: `Rentang ${LEVEL_RANGES[level] || '40 – 59,9'}`,
-    level,
-    ruleText: ruleInfo
-      ? ruleInfo.text
-      : 'Aturan Mamdani terkait belum tersedia.',
-    rec: domCluster.strategy,
-  };
-}
-
 export default function CustomerPredictionPage() {
   const navigate = useNavigate();
-  const { analyses, activeAnalysisId } = useAnalysis();
+  const { activeAnalysis } = useAnalysis();
+  const { session } = useAuth();
 
-  const trainedModels = useMemo(
-    () =>
-      analyses.filter(
-        (item) =>
-          item.modelStatus === 'completed' &&
-          Array.isArray(item.clusters) &&
-          item.clusters.length > 0
-      ),
-    [analyses]
-  );
-
-  const [selectedModelId, setSelectedModelId] = useState(
-    () =>
-      trainedModels.find((m) => m.id === activeAnalysisId)?.id ||
-      trainedModels[0]?.id ||
-      ''
-  );
-  const [predTab, setPredTab] = useState('manual');
+  const [apiState, setApiState] = useState({
+    key: '',
+    loading: false,
+    model: null,
+    error: '',
+  });
+  const [retryCount, setRetryCount] = useState(0);
   const [recencyInput, setRecencyInput] = useState('25');
   const [frequencyInput, setFrequencyInput] = useState('12');
   const [monetaryInput, setMonetaryInput] = useState('4200');
   const [formError, setFormError] = useState('');
+  const [predError, setPredError] = useState('');
+  const [predLoading, setPredLoading] = useState(false);
   const [predResult, setPredResult] = useState(null);
-  const [batchPreview, setBatchPreview] = useState(false);
+  const analysisId = activeAnalysis?.id;
+  const token = session?.accessToken;
+  const resourceKey = `${analysisId || ''}:${token || ''}:${retryCount}`;
 
-  if (trainedModels.length === 0) {
+  useEffect(() => {
+    if (!analysisId) return undefined;
+
+    let cancelled = false;
+
+    requestBackend(
+      `/analyses/${encodeURIComponent(analysisId)}/segments?limit=1`,
+      { token }
+    )
+      .then((model) => {
+        if (!cancelled) {
+          setApiState({
+            key: resourceKey,
+            loading: false,
+            model,
+            error: '',
+          });
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setApiState({
+            key: resourceKey,
+            loading: false,
+            model: null,
+            error: error.message,
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [analysisId, token, resourceKey, retryCount]);
+
+  const currentApiState =
+    apiState.key === resourceKey ? apiState : { loading: Boolean(analysisId) };
+
+  if (!activeAnalysis) {
     return (
       <div className="space-y-6 page-animate">
         <PageHeader
           title="Customer Prediction"
-          description="Analisis karakteristik dan tingkat loyalitas pelanggan baru menggunakan model yang tersedia."
+          description="Prediksi segmentasi dan loyalitas pelanggan melalui model backend."
         />
         <EmptyState
           icon={Cpu}
-          title="Belum Ada Model Selesai"
-          description="Customer Prediction memerlukan minimal satu analisis dengan model yang sudah dijalankan."
+          title="Membutuhkan Dataset Aktif"
+          description="Pilih analisis backend yang sudah memiliki model fuzzy untuk menjalankan prediksi."
           primaryAction={{
             label: 'Buka Fuzzy Model',
             onClick: () => navigate('/analysis/model'),
@@ -122,127 +100,159 @@ export default function CustomerPredictionPage() {
     );
   }
 
-  const modelAna =
-    trainedModels.find((item) => item.id === selectedModelId) || trainedModels[0];
+  if (currentApiState.loading) {
+    return (
+      <div className="space-y-6 page-animate">
+        <PageHeader
+          title="Customer Prediction"
+          description={`Memeriksa model backend untuk ${formatAnalysisTitle(activeAnalysis)}.`}
+        />
+        <Card padding="p-8 text-center text-[13px] text-ink-muted">
+          Memeriksa ketersediaan model...
+        </Card>
+      </div>
+    );
+  }
 
-  const batchExamples =
-    modelAna.clusters.length === 3
-      ? [
-          {
-            id: 'NEW-01',
-            rfm: '10 hari / 18 invoice / £7.200',
-            seg: modelAna.clusters[0].segment,
-            score: '87 (Sangat Tinggi)',
-          },
-          {
-            id: 'NEW-02',
-            rfm: '65 hari / 4 invoice / £1.150',
-            seg: modelAna.clusters[1].segment,
-            score: '56 (Sedang)',
-          },
-          {
-            id: 'NEW-03',
-            rfm: '280 hari / 1 invoice / £210',
-            seg: modelAna.clusters[2].segment,
-            score: '17 (Sangat Rendah)',
-          },
-        ]
-      : [
-          {
-            id: 'NEW-01',
-            rfm: '10 hari / 18 invoice / £7.200',
-            seg: modelAna.clusters[0].segment,
-            score: '87 (Sangat Tinggi)',
-          },
-          {
-            id: 'NEW-02',
-            rfm: '38 hari / 5 invoice / £1.850',
-            seg: modelAna.clusters[1].segment,
-            score: '68 (Tinggi)',
-          },
-          {
-            id: 'NEW-03',
-            rfm: '280 hari / 1 invoice / £210',
-            seg: modelAna.clusters[3].segment,
-            score: '17 (Sangat Rendah)',
-          },
-        ];
+  if (currentApiState.error) {
+    return (
+      <div className="space-y-6 page-animate">
+        <PageHeader
+          title="Customer Prediction"
+          description={`Model untuk ${formatAnalysisTitle(activeAnalysis)}.`}
+        />
+        <Card padding="p-6" className="space-y-3">
+          <div role="alert" className="text-[13px] text-red-700">
+            Gagal memeriksa model backend: {currentApiState.error}
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setRetryCount((count) => count + 1)}
+          >
+            Coba lagi
+          </Button>
+        </Card>
+      </div>
+    );
+  }
 
-  const handleModelChange = (nextId) => {
-    setSelectedModelId(nextId);
-    setPredResult(null);
-    setBatchPreview(false);
-    setFormError('');
-  };
+  if (currentApiState.model?.status === 'not_run') {
+    return (
+      <div className="space-y-6 page-animate">
+        <PageHeader
+          title="Customer Prediction"
+          description={`Model untuk ${formatAnalysisTitle(activeAnalysis)}.`}
+        />
+        <EmptyState
+          icon={Cpu}
+          title="Model Belum Dijalankan"
+          description="Backend menyatakan model fuzzy untuk analisis ini belum dijalankan."
+          primaryAction={{
+            label: 'Buka Fuzzy Model',
+            onClick: () => navigate('/analysis/model'),
+          }}
+        />
+      </div>
+    );
+  }
 
-  const handleManualSubmit = (event) => {
+  const model = currentApiState.model;
+  const clusters = model?.names || [];
+
+  const handleManualSubmit = async (event) => {
     event.preventDefault();
-    const r = Number(recencyInput);
-    const f = Number(frequencyInput);
-    const m = Number(monetaryInput);
+    const recency = Number(recencyInput);
+    const frequency = Number(frequencyInput);
+    const monetary = Number(monetaryInput);
 
     if (
       recencyInput.trim() === '' ||
       frequencyInput.trim() === '' ||
       monetaryInput.trim() === '' ||
-      Number.isNaN(r) ||
-      r < 0 ||
-      Number.isNaN(f) ||
-      f < 1 ||
-      Number.isNaN(m) ||
-      m <= 0
+      !Number.isInteger(recency) ||
+      recency < 0 ||
+      !Number.isInteger(frequency) ||
+      frequency < 1 ||
+      !Number.isFinite(monetary) ||
+      monetary < 0
     ) {
       setFormError(
-        'Pastikan Recency ≥ 0 hari, Frequency ≥ 1 invoice, dan Monetary > 0 GBP.'
+        'Recency harus bilangan bulat ≥ 0, Frequency bilangan bulat ≥ 1, dan Monetary ≥ 0 GBP.'
       );
       return;
     }
 
     setFormError('');
-    setPredResult(
-      buildIllustrativePrediction(modelAna, {
-        recency: r,
-        frequency: f,
-        monetary: m,
-      })
-    );
+    setPredError('');
+    setPredResult(null);
+    setPredLoading(true);
+    try {
+      const result = await requestBackend(
+        `/analyses/${encodeURIComponent(analysisId)}/predict`,
+        {
+          token,
+          method: 'POST',
+          body: { recency, frequency, monetary },
+        }
+      );
+      setPredResult(result);
+    } catch (error) {
+      setPredError(error.message);
+    } finally {
+      setPredLoading(false);
+    }
   };
+
+  const dominantIndex = Number.isInteger(predResult?.fcm_label)
+    ? predResult.fcm_label
+    : 0;
+  const levelStyle =
+    LEVEL_STYLES[predResult?.level] || LEVEL_STYLES.Sedang;
 
   return (
     <div className="space-y-6 page-animate">
       <PageHeader
         title="Customer Prediction"
-        description="Analisis karakteristik dan tingkat loyalitas pelanggan baru menggunakan model yang tersedia."
+        description="Prediksi segmentasi dan tingkat loyalitas menggunakan model dari backend."
       />
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        {/* Left Panel: Model Selector & Input Mode */}
         <Card padding="p-5 space-y-4" className="xl:col-span-5 h-fit">
-          <Select
-            label="Pilih Model Tersedia"
-            value={modelAna.id}
-            onChange={(e) => handleModelChange(e.target.value)}
-            options={trainedModels.map((item) => ({
-              value: item.id,
-              label: `${item.name} (${item.clusters.length} Cluster)`,
-            }))}
-          />
+          <div>
+            <div className="text-[12px] text-ink-muted">Model aktif</div>
+            <div className="text-[14px] font-semibold text-ink mt-1">
+              {formatAnalysisTitle(activeAnalysis)} · {clusters.length} segmen
+            </div>
+          </div>
 
-          <SegmentedControl
-            shape="pill"
-            size="md"
-            fullWidth
-            ariaLabel="Mode input penilaian pelanggan"
-            value={predTab}
-            onChange={setPredTab}
-            options={[
-              { value: 'manual', label: 'Input RFM Manual' },
-              { value: 'batch', label: 'Batch Upload' },
-            ]}
-          />
+          <div
+            role="tablist"
+            aria-label="Mode input penilaian pelanggan"
+            className="flex w-full rounded-full border border-line bg-canvas p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              className="flex-1 rounded-full bg-surface px-3.5 py-1.5 text-[12.5px] font-medium text-ink shadow-sm"
+            >
+              Input RFM Manual
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-disabled="true"
+              disabled
+              title="Backend belum menyediakan prediksi batch"
+              className="flex-1 rounded-full px-3.5 py-1.5 text-[12.5px] text-ink-muted opacity-60 cursor-not-allowed"
+            >
+              Batch Upload
+            </button>
+          </div>
 
-          {predTab === 'manual' ? (
-            <form onSubmit={handleManualSubmit} className="space-y-3.5" noValidate>
+          <form onSubmit={handleManualSubmit} className="space-y-3.5" noValidate>
               {formError && (
                 <div
                   role="alert"
@@ -251,34 +261,43 @@ export default function CustomerPredictionPage() {
                   {formError}
                 </div>
               )}
+              {predError && (
+                <div
+                  role="alert"
+                  className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2"
+                >
+                  Prediksi gagal: {predError}
+                </div>
+              )}
 
               <Input
                 id="pred-recency"
-                label="Recency (hari sejak transaksi terakhir, ≥ 0)"
+                label="Recency (hari sejak transaksi terakhir, bilangan bulat ≥ 0)"
                 type="number"
                 min="0"
+                step="1"
                 value={recencyInput}
-                onChange={(e) => setRecencyInput(e.target.value)}
+                onChange={(event) => setRecencyInput(event.target.value)}
                 className="tabular"
               />
-
               <Input
                 id="pred-frequency"
-                label="Frequency (jumlah invoice unik, ≥ 1)"
+                label="Frequency (jumlah invoice unik, bilangan bulat ≥ 1)"
                 type="number"
                 min="1"
+                step="1"
                 value={frequencyInput}
-                onChange={(e) => setFrequencyInput(e.target.value)}
+                onChange={(event) => setFrequencyInput(event.target.value)}
                 className="tabular"
               />
-
               <Input
                 id="pred-monetary"
-                label="Monetary (total belanja dalam GBP, > 0)"
+                label="Monetary (total belanja dalam GBP, ≥ 0)"
                 type="number"
-                min="1"
+                min="0"
+                step="any"
                 value={monetaryInput}
-                onChange={(e) => setMonetaryInput(e.target.value)}
+                onChange={(event) => setMonetaryInput(event.target.value)}
                 className="tabular"
               />
 
@@ -287,94 +306,38 @@ export default function CustomerPredictionPage() {
                 variant="primary"
                 pill
                 size="md"
+                disabled={predLoading}
                 className="w-full text-[13px]"
               >
-                Jalankan Prediksi (Simulasi)
+                {predLoading ? 'Memproses Prediksi...' : 'Jalankan Prediksi'}
               </Button>
-            </form>
-          ) : (
-            <div className="border-2 border-dashed border-line rounded-xl p-6 text-center bg-canvas/40 space-y-3">
-              <div className="text-[13.5px] font-medium text-ink">
-                Unggah CSV/XLSX berisi kolom CustomerID, Recency, Frequency, Monetary
-              </div>
+
               <p className="text-[12px] text-ink-muted leading-relaxed">
-                Pemrosesan file belum tersedia. Gunakan tombol di bawah untuk melihat contoh hasil batch.
+                Batch Upload belum tersedia karena backend belum memiliki endpoint prediksi batch.
               </p>
-              <Button
-                variant="primary"
-                size="md"
-                onClick={() => setBatchPreview(true)}
-                className="text-[13px]"
-              >
-                Tampilkan Contoh Batch (3 Pelanggan)
-              </Button>
-            </div>
-          )}
+          </form>
         </Card>
 
-        {/* Right Panel: Illustrative Result Panel */}
         <Card padding="p-5" className="xl:col-span-7">
-          {predTab === 'batch' && batchPreview ? (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="font-display text-[18px] font-bold text-ink">
-                  Contoh Hasil Batch (Simulasi)
-                </h2>
-                <span className="text-[12px] text-ink-muted">
-                  Model: {formatAnalysisTitle(modelAna)} ({modelAna.clusters.length} Cluster)
-                </span>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-[13px] tabular">
-                  <thead>
-                    <tr className="border-b border-line text-[12px] text-ink-muted">
-                      <th scope="col" className="py-2.5 px-3 font-medium">ID</th>
-                      <th scope="col" className="py-2.5 px-3 font-medium">R / F / M</th>
-                      <th scope="col" className="py-2.5 px-3 font-medium">Segmen</th>
-                      <th scope="col" className="py-2.5 px-3 font-medium text-right">
-                        Contoh Skor &amp; Level
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {batchExamples.map((row) => (
-                      <tr key={row.id}>
-                        <td className="py-2.5 px-3 font-medium text-ink">{row.id}</td>
-                        <td className="py-2.5 px-3 text-ink-muted">{row.rfm}</td>
-                        <td className="py-2.5 px-3 text-ink">{row.seg}</td>
-                        <td className="py-2.5 px-3 text-right font-semibold text-ink">
-                          {row.score}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : !predResult ? (
+          {!predResult ? (
             <div className="py-12 text-center">
               <h2 className="font-display text-[16px] font-bold text-ink">
                 Hasil Penilaian Pelanggan
               </h2>
               <p className="text-[13px] text-ink-muted mt-1 max-w-md mx-auto leading-relaxed">
-                Masukkan nilai Recency, Frequency, dan Monetary untuk melihat estimasi segmen dan tingkat loyalitas pelanggan.
+                Masukkan Recency, Frequency, dan Monetary untuk meminta hasil prediksi aktual dari backend.
               </p>
             </div>
           ) : (
             <div className="space-y-4">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h2 className="font-display text-[18px] font-bold text-ink">
-                  Hasil Penilaian (Simulasi)
+                  Hasil Prediksi Backend
                 </h2>
                 <span className="text-[12px] text-ink-muted">
-                  Model: {formatAnalysisTitle(modelAna)} ({modelAna.clusters.length} Cluster)
+                  Model: {formatAnalysisTitle(activeAnalysis)}
                 </span>
               </div>
-
-              <p className="text-[12px] text-tangerine-dark bg-tangerine-soft/60 rounded-lg px-3 py-2 leading-relaxed">
-                Hasil ini merupakan contoh simulasi berdasarkan model yang dipilih.
-              </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="border border-line rounded-lg p-4">
@@ -384,10 +347,13 @@ export default function CustomerPredictionPage() {
                   <div className="font-display text-[18px] font-bold text-ink mt-1 flex items-center gap-2">
                     <span
                       className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: getClusterColor(predResult.domIdx) }}
+                      style={{ backgroundColor: getClusterColor(dominantIndex) }}
                       aria-hidden="true"
                     />
                     <span>{predResult.segment}</span>
+                  </div>
+                  <div className="text-[12px] text-ink-muted mt-1">
+                    Derajat segmen: {formatDecimal(predResult.segment_degree, 3)}
                   </div>
                 </div>
 
@@ -396,16 +362,10 @@ export default function CustomerPredictionPage() {
                     Tingkat Loyalitas
                   </div>
                   <div className="flex flex-wrap items-baseline gap-2 mt-1">
-                    <span className="font-kpi text-[22px] text-cobalt tabular">
-                      {predResult.scoreLabel}
+                    <span className="font-kpi text-[24px] text-cobalt tabular">
+                      {formatDecimal(predResult.loyalty_score, 2)} / 100
                     </span>
-                    <Badge
-                      variant={
-                        (LEVEL_STYLES[predResult.level] || LEVEL_STYLES.Sedang)
-                          .badgeVariant
-                      }
-                      size="sm"
-                    >
+                    <Badge variant={levelStyle.badgeVariant} size="sm">
                       {predResult.level}
                     </Badge>
                   </div>
@@ -417,18 +377,18 @@ export default function CustomerPredictionPage() {
                   <span className="font-medium">Keanggotaan Cluster</span>
                   <span>Bukan probabilitas</span>
                 </div>
-                {modelAna.clusters.map((cl, idx) => (
-                  <div key={cl.code} className="flex items-center justify-between">
+                {clusters.map((segment, index) => (
+                  <div key={segment} className="flex items-center justify-between">
                     <span className="flex items-center gap-2 text-ink">
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: getClusterColor(idx) }}
+                        style={{ backgroundColor: getClusterColor(index) }}
                         aria-hidden="true"
                       />
-                      {cl.segment}
+                      {segment}
                     </span>
                     <span className="font-medium text-ink">
-                      μ = {formatDecimal(predResult.mu[idx] ?? 0, 2)}
+                      μ = {formatDecimal(predResult.membership?.[index] ?? 0, 3)}
                     </span>
                   </div>
                 ))}
@@ -436,14 +396,36 @@ export default function CustomerPredictionPage() {
 
               <div className="p-3 rounded-lg bg-canvas border border-line text-[13px] text-ink">
                 <span className="block text-[11.5px] font-medium text-ink-muted mb-0.5">
-                  Aturan Mamdani Terkait
+                  Aturan Mamdani Dominan
                 </span>
-                {predResult.ruleText}
+                Aturan #{predResult.dominant_rule} · aktivasi{' '}
+                {formatDecimal(predResult.activation, 4)}
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-[12px] font-semibold text-ink">
+                  Aturan Aktif dari API
+                </h3>
+                {predResult.explanation?.active_rules?.length ? (
+                  <ul className="space-y-1.5 text-[12.5px] text-ink-muted">
+                    {predResult.explanation.active_rules.map((rule) => (
+                      <li key={rule.id}>
+                        #{rule.id}: IF Recency {rule.recency}, Frequency{' '}
+                        {rule.frequency}, Monetary {rule.monetary} THEN{' '}
+                        {rule.level} (aktivasi {formatDecimal(rule.activation, 4)})
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-[12.5px] text-ink-muted">
+                    Backend tidak mengembalikan aturan aktif.
+                  </p>
+                )}
               </div>
 
               <div className="text-[13px] text-ink-muted leading-relaxed">
                 <strong className="text-ink">Rekomendasi:</strong>{' '}
-                {predResult.rec}
+                {predResult.recommended_action}
               </div>
             </div>
           )}
