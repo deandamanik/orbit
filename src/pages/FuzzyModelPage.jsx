@@ -14,6 +14,7 @@ import {
 } from '../components/ui';
 import { useAnalysis } from '../context/useAnalysis';
 import { useAuth } from '../context/useAuth';
+import { requestBackend as requestApi } from '../lib/backendApi';
 import {
   LEVEL_STYLES,
   formatDecimal,
@@ -22,10 +23,6 @@ import {
   getClusterColor,
   modelStatusLabel,
 } from '../data/mockAnalyses';
-
-const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1'
-).replace(/\/$/, '');
 
 const OUTPUT_MF_SERIES = [
   { label: 'Sangat Rendah', color: '#DC2626', points: [{ x: 0, y: 1 }, { x: 25, y: 0 }] },
@@ -40,39 +37,6 @@ const TERM_COLORS = {
   Sedang: '#0D9488',
   Tinggi: '#3155E7',
 };
-
-async function requestApi(path, { token, method = 'GET', body } = {}) {
-  const headers = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const options = { method, headers };
-
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    options.body = JSON.stringify(body);
-  }
-
-  const response = await fetch(`${API_BASE_URL}${path}`, options);
-  if (response.status === 204) return null;
-
-  const contentType = response.headers.get('content-type') || '';
-  const payload = contentType.includes('application/json')
-    ? await response.json()
-    : await response.text();
-
-  if (!response.ok) {
-    const detail = payload?.detail;
-    const message = Array.isArray(detail)
-      ? detail.map((item) => item.msg || JSON.stringify(item)).join(', ')
-      : typeof detail === 'string'
-      ? detail
-      : `Permintaan API gagal (${response.status}).`;
-    const error = new Error(message);
-    error.status = response.status;
-    throw error;
-  }
-
-  return payload;
-}
 
 async function loadFuzzyResults(analysisId, token) {
   const segments = await requestApi(
