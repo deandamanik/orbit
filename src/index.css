@@ -165,14 +165,35 @@ select:focus {
   animation: orbitFadeIn 180ms ease-out both;
 }
 
+@keyframes orbitDrawerStagger {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.drawer-stagger {
+  animation: orbitDrawerStagger 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .page-animate,
-  .tab-animate {
+  .tab-animate,
+  .drawer-stagger {
     animation: none !important;
   }
 }
 
 /* Subtle Scrollbar */
+.orbit-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #d5dae4 transparent;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
