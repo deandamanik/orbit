@@ -5,23 +5,55 @@ import { downloadBlob } from '../lib/format';
 import { AnalysisContext } from './useAnalysis';
 import { useAuth } from './useAuth';
 
-const ACTIVE_ANALYSIS_KEY = 'orbit_active_analysis_id';
+const LEGACY_ACTIVE_ANALYSIS_KEY = 'orbit_active_analysis_id';
+const ACTIVE_ANALYSIS_KEY_PREFIX = 'orbit_active_analysis_id:';
 
-function readStoredActiveId() {
+function activeAnalysisStorageKey(userId) {
+  return userId !== undefined && userId !== null && userId !== ''
+    ? `${ACTIVE_ANALYSIS_KEY_PREFIX}${userId}`
+    : null;
+}
+
+function clearLegacyActiveId() {
   try {
-    return window.localStorage.getItem(ACTIVE_ANALYSIS_KEY);
+    window.localStorage.removeItem(LEGACY_ACTIVE_ANALYSIS_KEY);
+  } catch {
+    // Abaikan storage yang diblokir.
+  }
+}
+
+function readStoredActiveId(userId) {
+  const key = activeAnalysisStorageKey(userId);
+  if (!key) return null;
+  try {
+    return window.localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-function storeActiveId(id) {
+function storeActiveId(userId, id) {
+  const key = activeAnalysisStorageKey(userId);
+  if (!key) return;
   try {
-    if (id) window.localStorage.setItem(ACTIVE_ANALYSIS_KEY, id);
-    else window.localStorage.removeItem(ACTIVE_ANALYSIS_KEY);
+    if (id) window.localStorage.setItem(key, id);
+    else window.localStorage.removeItem(key);
   } catch {
     // Abaikan storage yang diblokir.
   }
+}
+
+function createInitialState() {
+  return {
+    ownerKey: '',
+    summaries: [],
+    details: {},
+    listStatus: 'idle',
+    listError: '',
+    listLoadedOnce: false,
+    detailState: { id: null, status: 'idle', error: '' },
+    runState: { id: null, error: '' },
+  };
 }
 
 const optional = (promise) =>
@@ -58,32 +90,45 @@ export function AnalysisProvider({ children }) {
   const { user, role, isAuthenticated, isChecking } = useAuth();
   const isAnalyst = isAuthenticated && !isChecking && role === 'analyst';
   const currentUserKey = isAnalyst ? `${user?.id ?? ''}:${user?.email ?? ''}` : '';
+  const activeUserId = isAnalyst ? user?.id ?? user?.email ?? null : null;
 
-  const [state, setState] = useState({
-    ownerKey: '',
-    summaries: [],
-    details: {},
-    listStatus: 'idle',
-    listError: '',
-    listLoadedOnce: false,
-    detailState: { id: null, status: 'idle', error: '' },
-    runState: { id: null, error: '' },
-  });
-  const [activeAnalysisId, setActiveAnalysisId] = useState(readStoredActiveId);
+  const [state, setState] = useState(createInitialState);
+  const [activeAnalysisId, setActiveAnalysisId] = useState(null);
   const [uploadInputType, setUploadInputType] = useState('raw');
   const [selectedCustomerId, setSelectedCustomerId] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
+  const [prevUserKey, setPrevUserKey] = useState(currentUserKey);
 
   const toastTimerRef = useRef(null);
   const listRequestRef = useRef(0);
   const detailRequestRef = useRef(0);
+  const sessionSeqRef = useRef(0);
   const ownerKeyRef = useRef(currentUserKey);
+  const activeUserIdRef = useRef(activeUserId);
   const activeAnalysisIdRef = useRef(activeAnalysisId);
-  const runInFlightRef = useRef(false);
+  const runSeqRef = useRef(0);
+  const runInFlightRef = useRef(0);
+
+  if (currentUserKey !== prevUserKey) {
+    setPrevUserKey(currentUserKey);
+    setState(createInitialState());
+    setActiveAnalysisId(null);
+    setSelectedCustomerId(null);
+    setUploadInputType('raw');
+    setToastMessage('');
+  }
 
   useEffect(() => {
+    sessionSeqRef.current += 1;
     ownerKeyRef.current = currentUserKey;
-  }, [currentUserKey]);
+    activeUserIdRef.current = activeUserId;
+    listRequestRef.current += 1;
+    detailRequestRef.current += 1;
+    runSeqRef.current += 1;
+    runInFlightRef.current = 0;
+    window.clearTimeout(toastTimerRef.current);
+    clearLegacyActiveId();
+  }, [currentUserKey, activeUserId]);
 
   useEffect(() => {
     activeAnalysisIdRef.current = activeAnalysisId;
@@ -104,14 +149,22 @@ export function AnalysisProvider({ children }) {
 
   const refreshAnalyses = useCallback(async () => {
     const owner = ownerKeyRef.current;
+    const userId = activeUserIdRef.current;
+    const sessionSeq = sessionSeqRef.current;
     if (!owner) return [];
     const reqId = ++listRequestRef.current;
 
+    const isStale = () =>
+      reqId !== listRequestRef.current ||
+      ownerKeyRef.current !== owner ||
+      sessionSeqRef.current !== sessionSeq;
+
     try {
       const items = (await analysesApi.list()).map(toAnalysisSummary);
-      if (reqId !== listRequestRef.current || ownerKeyRef.current !== owner) return [];
+      if (isStale()) return [];
 
       setState((prev) => {
+        if (ownerKeyRef.current !== owner || sessionSeqRef.current !== sessionSeq) return prev;
         const sameOwner = prev.ownerKey === owner;
         return {
           ownerKey: owner,
@@ -125,14 +178,19 @@ export function AnalysisProvider({ children }) {
         };
       });
 
+      const storedId = readStoredActiveId(userId);
       setActiveAnalysisId((current) => {
-        const next = items.some((a) => a.id === current) ? current : items[0]?.id ?? null;
-        storeActiveId(next);
+        if (ownerKeyRef.current !== owner || sessionSeqRef.current !== sessionSeq) return current;
+        const preferredId = current || storedId;
+        const next = items.some((a) => a.id === preferredId)
+          ? preferredId
+          : items[0]?.id ?? null;
+        storeActiveId(userId, next);
         return next;
       });
       return items;
     } catch (err) {
-      if (reqId === listRequestRef.current && ownerKeyRef.current === owner) {
+      if (!isStale()) {
         setState((prev) => ({
           ...prev,
           ownerKey: owner,
@@ -154,15 +212,22 @@ export function AnalysisProvider({ children }) {
 
   const loadAnalysisDetail = useCallback(async (id, targetSummary = null) => {
     const owner = ownerKeyRef.current;
+    const sessionSeq = sessionSeqRef.current;
     if (!id || !owner) return null;
     const reqId = ++detailRequestRef.current;
 
+    const isStale = () =>
+      reqId !== detailRequestRef.current ||
+      ownerKeyRef.current !== owner ||
+      sessionSeqRef.current !== sessionSeq;
+
     try {
       const parts = await fetchAnalysisParts(id);
-      if (reqId !== detailRequestRef.current || ownerKeyRef.current !== owner) return null;
+      if (isStale()) return null;
 
       let resultRecord = null;
       setState((prev) => {
+        if (ownerKeyRef.current !== owner || sessionSeqRef.current !== sessionSeq) return prev;
         const base =
           targetSummary ||
           prev.summaries.find((s) => s.id === id) ||
@@ -185,7 +250,7 @@ export function AnalysisProvider({ children }) {
       });
       return resultRecord;
     } catch (err) {
-      if (reqId === detailRequestRef.current && ownerKeyRef.current === owner) {
+      if (!isStale()) {
         setState((prev) => ({
           ...prev,
           detailState: { id, status: 'error', error: err.message || 'Gagal memuat detail analisis.' },
@@ -231,8 +296,9 @@ export function AnalysisProvider({ children }) {
   ]);
 
   const selectAnalysis = useCallback((analysisId) => {
+    if (!ownerKeyRef.current) return;
     setActiveAnalysisId(analysisId);
-    storeActiveId(analysisId);
+    storeActiveId(activeUserIdRef.current, analysisId);
     setSelectedCustomerId(null);
     setState((prev) => ({
       ...prev,
@@ -248,9 +314,16 @@ export function AnalysisProvider({ children }) {
 
   const uploadDataset = useCallback(
     async ({ file, inputType, onProgress, signal }) => {
+      const owner = ownerKeyRef.current;
+      const sessionSeq = sessionSeqRef.current;
+      const isStale = () =>
+        !owner || ownerKeyRef.current !== owner || sessionSeqRef.current !== sessionSeq;
+
       const upload = inputType === 'rfm' ? analysesApi.importRfm : analysesApi.uploadTransactions;
       const created = await upload(file, { onProgress, signal });
+      if (isStale()) return created;
       await refreshAnalyses();
+      if (isStale()) return created;
       selectAnalysis(created.analysis_id);
       return created;
     },
@@ -263,16 +336,21 @@ export function AnalysisProvider({ children }) {
         throw new Error('Pemodelan sedang berjalan. Tunggu hingga selesai.');
       }
       const owner = ownerKeyRef.current;
+      const sessionSeq = sessionSeqRef.current;
       if (!owner || !analysisId) return null;
 
-      runInFlightRef.current = true;
+      const isStale = () =>
+        ownerKeyRef.current !== owner || sessionSeqRef.current !== sessionSeq;
+
+      const runSeq = ++runSeqRef.current;
+      runInFlightRef.current = runSeq;
       setState((prev) => ({ ...prev, runState: { id: analysisId, error: '' } }));
 
       try {
         await analysesApi.run(analysisId, { c, m, seed });
       } catch (err) {
-        runInFlightRef.current = false;
-        if (ownerKeyRef.current !== owner) return null;
+        if (runInFlightRef.current === runSeq) runInFlightRef.current = 0;
+        if (isStale()) return null;
         setState((prev) => ({
           ...prev,
           runState: { id: null, error: err.message || 'Model gagal dijalankan.', failedId: analysisId },
@@ -280,8 +358,8 @@ export function AnalysisProvider({ children }) {
         throw err;
       }
 
-      if (ownerKeyRef.current !== owner) {
-        runInFlightRef.current = false;
+      if (isStale()) {
+        if (runInFlightRef.current === runSeq) runInFlightRef.current = 0;
         return null;
       }
 
@@ -290,10 +368,11 @@ export function AnalysisProvider({ children }) {
           analysesApi.list().then((rows) => rows.map(toAnalysisSummary)),
           fetchAnalysisParts(analysisId),
         ]);
-        if (ownerKeyRef.current !== owner) return null;
+        if (isStale()) return null;
 
         let nextRecord = null;
         setState((prev) => {
+          if (isStale()) return prev;
           const base =
             items.find((s) => s.id === analysisId) ||
             prev.summaries.find((s) => s.id === analysisId) ||
@@ -324,8 +403,9 @@ export function AnalysisProvider({ children }) {
         });
         return nextRecord;
       } catch (refreshErr) {
-        if (ownerKeyRef.current !== owner) return null;
+        if (isStale()) return null;
         setState((prev) => {
+          if (isStale()) return prev;
           const nextDetails = { ...(prev.ownerKey === owner ? prev.details : {}) };
           delete nextDetails[analysisId];
           return {
@@ -349,7 +429,7 @@ export function AnalysisProvider({ children }) {
         });
         return { refreshError: refreshErr.message };
       } finally {
-        runInFlightRef.current = false;
+        if (runInFlightRef.current === runSeq) runInFlightRef.current = 0;
       }
     },
     []
@@ -387,9 +467,14 @@ export function AnalysisProvider({ children }) {
     [currentSummaries, currentDetails, currentRunState]
   );
 
+  const scopedActiveAnalysisId =
+    isAnalyst && state.ownerKey === currentUserKey ? activeAnalysisId : null;
+  const scopedSelectedCustomerId =
+    isAnalyst && state.ownerKey === currentUserKey ? selectedCustomerId : null;
+
   const activeAnalysis = useMemo(
-    () => analyses.find((item) => item.id === activeAnalysisId) || null,
-    [analyses, activeAnalysisId]
+    () => analyses.find((item) => item.id === scopedActiveAnalysisId) || null,
+    [analyses, scopedActiveAnalysisId]
   );
 
   const listStatus =
@@ -405,7 +490,7 @@ export function AnalysisProvider({ children }) {
     ? 'idle'
     : activeAnalysis.isDetailLoaded
     ? 'ready'
-    : state.ownerKey === currentUserKey && state.detailState.id === activeAnalysisId
+    : state.ownerKey === currentUserKey && state.detailState.id === scopedActiveAnalysisId
     ? state.detailState.status === 'error'
       ? 'error'
       : 'loading'
@@ -414,14 +499,14 @@ export function AnalysisProvider({ children }) {
   const value = useMemo(
     () => ({
       analyses,
-      activeAnalysisId,
+      activeAnalysisId: scopedActiveAnalysisId,
       activeAnalysis,
       listStatus,
       listError: state.ownerKey === currentUserKey ? state.listError : '',
       listLoadedOnce: isAnalyst && state.ownerKey === currentUserKey && state.listLoadedOnce,
       detailStatus: activeDetailStatus,
       detailError:
-        state.ownerKey === currentUserKey && state.detailState.id === activeAnalysisId
+        state.ownerKey === currentUserKey && state.detailState.id === scopedActiveAnalysisId
           ? state.detailState.error
           : '',
       isModelRunning: Boolean(currentRunState.id),
@@ -433,7 +518,7 @@ export function AnalysisProvider({ children }) {
       exportAnalysis,
       uploadInputType,
       setUploadInputType,
-      selectedCustomerId,
+      selectedCustomerId: scopedSelectedCustomerId,
       setSelectedCustomerId,
       toastMessage,
       showToast,
@@ -441,7 +526,7 @@ export function AnalysisProvider({ children }) {
     }),
     [
       analyses,
-      activeAnalysisId,
+      scopedActiveAnalysisId,
       activeAnalysis,
       listStatus,
       state,
@@ -456,7 +541,7 @@ export function AnalysisProvider({ children }) {
       runModel,
       exportAnalysis,
       uploadInputType,
-      selectedCustomerId,
+      scopedSelectedCustomerId,
       toastMessage,
       showToast,
       dismissToast,
