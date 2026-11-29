@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Cpu, FileSpreadsheet } from 'lucide-react';
+import { CheckCircle2, Cpu, FileSpreadsheet, UploadCloud, X } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -15,16 +15,25 @@ import { useAnalysis } from '../context/useAnalysis';
 import { toCustomerExplanation } from '../lib/adapters';
 import { analysesApi } from '../lib/endpoints';
 import {
+  ALLOWED_UPLOAD_EXTENSIONS,
+  formatFileSize,
   LEVEL_STYLES,
   formatAnalysisTitle,
   formatDecimal,
+  formatNumber,
   getClusterColor,
+  hasAllowedExtension,
 } from '../lib/format';
+
+const BATCH_PAGE_SIZE = 10;
 
 export default function CustomerPredictionPage() {
   const navigate = useNavigate();
   const { analyses, activeAnalysisId } = useAnalysis();
   const predictRequestRef = useRef(0);
+  const batchRequestRef = useRef(0);
+  const batchFileInputRef = useRef(null);
+  const batchAbortRef = useRef(null);
 
   const trainedModels = useMemo(
     () => analyses.filter((item) => item.modelStatus === 'completed'),
@@ -41,6 +50,20 @@ export default function CustomerPredictionPage() {
   const [formError, setFormError] = useState('');
   const [predicting, setPredicting] = useState(false);
   const [predState, setPredState] = useState({ signature: '', result: null });
+  const [batchFile, setBatchFile] = useState(null);
+  const [batchError, setBatchError] = useState('');
+  const [batchProgress, setBatchProgress] = useState(0);
+  const [batchLoading, setBatchLoading] = useState(false);
+  const [batchState, setBatchState] = useState({ signature: '', result: null });
+  const [batchPage, setBatchPage] = useState(1);
+
+  useEffect(
+    () => () => {
+      batchRequestRef.current += 1;
+      batchAbortRef.current?.abort();
+    },
+    []
+  );
 
   if (trainedModels.length === 0) {
     return (
@@ -69,13 +92,102 @@ export default function CustomerPredictionPage() {
 
   const modelSignature = `${modelAna.id}:${modelAna.config?.c ?? ''}:${modelAna.config?.m ?? ''}:${modelAna.customerCount ?? ''}`;
   const predResult = predState.signature === modelSignature ? predState.result : null;
+  const batchResult =
+    batchState.signature === modelSignature ? batchState.result : null;
+  const batchItems = batchResult?.items || [];
+  const batchTotalPages = Math.max(
+    1,
+    Math.ceil(batchItems.length / BATCH_PAGE_SIZE)
+  );
+  const currentBatchPage = Math.min(batchPage, batchTotalPages);
+  const batchPageItems = batchItems.slice(
+    (currentBatchPage - 1) * BATCH_PAGE_SIZE,
+    currentBatchPage * BATCH_PAGE_SIZE
+  );
 
   const handleModelChange = (nextId) => {
     predictRequestRef.current += 1;
+    batchRequestRef.current += 1;
+    batchAbortRef.current?.abort();
+    batchAbortRef.current = null;
     setSelectedModelId(nextId);
     setPredState({ signature: '', result: null });
+    setBatchState({ signature: '', result: null });
+    setBatchError('');
+    setBatchLoading(false);
+    setBatchProgress(0);
     setFormError('');
     setPredicting(false);
+  };
+
+  const handleBatchFileChange = (event) => {
+    const file = event.target.files?.[0] || null;
+    event.target.value = '';
+    setBatchFile(null);
+    setBatchState({ signature: '', result: null });
+    setBatchError('');
+    setBatchPage(1);
+
+    if (!file) return;
+    if (!hasAllowedExtension(file.name)) {
+      setBatchError(
+        `Format file tidak didukung. Pilih ${ALLOWED_UPLOAD_EXTENSIONS.join(' atau ')}.`
+      );
+      event.target.value = '';
+      return;
+    }
+    setBatchFile(file);
+  };
+
+  const handleBatchUpload = async () => {
+    if (!batchFile || batchLoading) return;
+
+    const requestId = ++batchRequestRef.current;
+    const targetId = modelAna.id;
+    const targetSignature = modelSignature;
+    const controller = new AbortController();
+    batchAbortRef.current = controller;
+    setBatchError('');
+    setBatchState({ signature: '', result: null });
+    setBatchProgress(0);
+    setBatchLoading(true);
+
+    try {
+      const result = await analysesApi.predictBatch(targetId, batchFile, {
+        signal: controller.signal,
+        onProgress: setBatchProgress,
+      });
+      if (batchRequestRef.current !== requestId) return;
+      setBatchState({ signature: targetSignature, result });
+      setBatchPage(1);
+    } catch (error) {
+      if (batchRequestRef.current !== requestId) return;
+      if (error.name !== 'AbortError') {
+        setBatchError(error.message || 'Prediksi batch gagal dijalankan.');
+      }
+    } finally {
+      if (batchRequestRef.current === requestId) {
+        setBatchLoading(false);
+        batchAbortRef.current = null;
+      }
+    }
+  };
+
+  const handleBatchCancel = () => {
+    batchRequestRef.current += 1;
+    batchAbortRef.current?.abort();
+    batchAbortRef.current = null;
+    setBatchLoading(false);
+    setBatchProgress(0);
+  };
+
+  const handleBatchClear = () => {
+    handleBatchCancel();
+    setBatchFile(null);
+    setBatchError('');
+    setBatchState({ signature: '', result: null });
+    setBatchPage(1);
+    if (batchFileInputRef.current) batchFileInputRef.current.value = '';
   };
 
   // POST /analyses/{id}/predict
@@ -217,26 +329,117 @@ export default function CustomerPredictionPage() {
               </Button>
             </form>
           ) : (
-            <div className="border-2 border-dashed border-line rounded-xl p-6 text-center bg-canvas/40 space-y-3">
+            <div className="border-2 border-dashed border-line rounded-xl p-6 bg-canvas/40 space-y-4">
               <div className="w-10 h-10 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center mx-auto">
                 <FileSpreadsheet className="w-5 h-5" aria-hidden="true" />
               </div>
-              <div className="text-[13.5px] font-medium text-ink">
-                Batch Upload Belum Tersedia
+              <div className="text-center">
+                <div className="text-[13.5px] font-medium text-ink">
+                  Unggah data pelanggan untuk diprediksi
+                </div>
+                <p className="text-[12px] text-ink-muted mt-1 leading-relaxed">
+                  CSV atau XLSX dengan kolom CustomerID, Recency, Frequency, dan Monetary.
+                  Maksimal 10.000 baris; ukuran file mengikuti konfigurasi backend.
+                </p>
               </div>
-              <p className="text-[12px] text-ink-muted leading-relaxed">
-                Endpoint backend <code className="font-mono">POST /analyses/{'{id}'}/predict-batch</code> belum tersedia pada kontrak backend saat ini. Gunakan tab <strong className="text-ink">Input RFM Manual</strong> untuk prediksi tunggal.
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled
-                aria-disabled="true"
-                className="opacity-60 cursor-not-allowed"
-              >
-                Pilih File (Menunggu Endpoint Backend)
-              </Button>
+
+              <input
+                ref={batchFileInputRef}
+                type="file"
+                accept={ALLOWED_UPLOAD_EXTENSIONS.join(',')}
+                className="sr-only"
+                disabled={batchLoading}
+                onChange={handleBatchFileChange}
+                aria-label="Pilih file batch pelanggan"
+              />
+
+              {batchFile && (
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-[12.5px] font-medium text-ink">
+                      {batchFile.name}
+                    </div>
+                    <div className="text-[11.5px] text-ink-muted">
+                      {formatFileSize(batchFile.size)}
+                    </div>
+                  </div>
+                  {!batchLoading && (
+                    <button
+                      type="button"
+                      onClick={handleBatchClear}
+                      aria-label="Hapus file yang dipilih"
+                      className="rounded p-1 text-ink-muted hover:bg-canvas hover:text-ink"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {batchError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700"
+                >
+                  {batchError}
+                </div>
+              )}
+
+              {batchLoading && (
+                <div className="space-y-1.5" aria-live="polite">
+                  <div className="flex justify-between text-[11.5px] text-ink-muted">
+                    <span>Mengunggah dan memproses batch...</span>
+                    <span>{batchProgress}%</span>
+                  </div>
+                  <div
+                    className="h-2 overflow-hidden rounded-full bg-line"
+                    role="progressbar"
+                    aria-label="Progres upload batch"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={batchProgress}
+                  >
+                    <div
+                      className="h-full rounded-full bg-cobalt transition-[width]"
+                      style={{ width: `${batchProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  icon={FileSpreadsheet}
+                  disabled={batchLoading}
+                  onClick={() => batchFileInputRef.current?.click()}
+                >
+                  {batchFile ? 'Ganti File' : 'Pilih File'}
+                </Button>
+                {batchLoading ? (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    onClick={handleBatchCancel}
+                  >
+                    Batalkan
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    icon={UploadCloud}
+                    disabled={!batchFile}
+                    onClick={handleBatchUpload}
+                  >
+                    Jalankan Prediksi Batch
+                  </Button>
+                )}
+              </div>
             </div>
           )}
         </Card>
@@ -244,14 +447,139 @@ export default function CustomerPredictionPage() {
         {/* Panel kanan: hasil */}
         <Card padding="p-5" className="xl:col-span-7">
           {predTab === 'batch' ? (
-            <div className="py-12 text-center space-y-2">
-              <h2 className="font-display text-[16px] font-bold text-ink">
-                Prediksi Batch Menunggu Dukungan Backend
-              </h2>
-              <p className="text-[13px] text-ink-muted mt-1 max-w-md mx-auto leading-relaxed">
-                Prediksi massal memerlukan endpoint <code className="font-mono">POST /api/v1/analyses/{'{analysis_id}'}/predict-batch</code> pada backend ORBIT yang saat ini belum tersedia.
-              </p>
-            </div>
+            batchResult ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-[18px] font-bold text-ink">
+                      Hasil Prediksi Batch
+                    </h2>
+                    <p className="mt-1 text-[12px] text-ink-muted">
+                      Model: {formatAnalysisTitle(modelAna)}
+                    </p>
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1 text-[12px] font-medium text-teal-700">
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Selesai
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {[
+                    ['Diprediksi', batchResult.total],
+                    ['Baris input', batchResult.report?.input_rows],
+                    ['Dihapus', (batchResult.report?.removed_missing || 0) +
+                      (batchResult.report?.removed_invalid || 0) +
+                      (batchResult.report?.removed_duplicates || 0)],
+                    ['Segmen', batchResult.names?.length || 0],
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-lg border border-line p-3">
+                      <div className="text-[11px] text-ink-muted">{label}</div>
+                      <div className="mt-1 font-kpi text-[20px] text-ink">
+                        {formatNumber(value)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="rounded-lg bg-canvas px-3 py-2 text-[11.5px] text-ink-muted">
+                  Baris dibersihkan: {formatNumber(batchResult.report?.removed_missing || 0)} kosong,{' '}
+                  {formatNumber(batchResult.report?.removed_invalid || 0)} tidak valid,{' '}
+                  {formatNumber(batchResult.report?.removed_duplicates || 0)} duplikat.
+                </div>
+
+                <div className="overflow-x-auto rounded-lg border border-line">
+                  <table className="w-full min-w-[680px] text-left text-[12px] tabular">
+                    <thead className="bg-canvas/70 text-ink-muted">
+                      <tr>
+                        <th scope="col" className="px-3 py-2.5 font-medium">Customer ID</th>
+                        <th scope="col" className="px-3 py-2.5 font-medium">R / F / M</th>
+                        <th scope="col" className="px-3 py-2.5 font-medium">Segmen</th>
+                        <th scope="col" className="px-3 py-2.5 font-medium">Skor &amp; Level</th>
+                        <th scope="col" className="px-3 py-2.5 font-medium">Rekomendasi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {batchPageItems.map((item) => {
+                        const segmentIndex = Math.max(
+                          0,
+                          (batchResult.names || []).indexOf(item.segment)
+                        );
+                        const levelStyle =
+                          LEVEL_STYLES[item.level] || LEVEL_STYLES.Sedang;
+                        return (
+                          <tr key={item.customer_id}>
+                            <td className="px-3 py-2.5 font-medium text-ink">
+                              {item.customer_id}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap text-ink-muted">
+                              {formatNumber(item.recency)} / {formatNumber(item.frequency)} / {formatDecimal(item.monetary, 2)}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <span
+                                className="mr-1.5 inline-block h-2 w-2 rounded-full"
+                                style={{ backgroundColor: getClusterColor(segmentIndex) }}
+                                aria-hidden="true"
+                              />
+                              {item.segment}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <span className="mr-1.5 font-semibold text-ink">
+                                {formatDecimal(item.loyalty_score, 1)}
+                              </span>
+                              <Badge variant={levelStyle.badgeVariant} size="sm">
+                                {item.level}
+                              </Badge>
+                            </td>
+                            <td className="max-w-[240px] px-3 py-2.5 text-ink-muted">
+                              {item.recommended_action || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-muted">
+                  <span>
+                    Menampilkan {formatNumber((currentBatchPage - 1) * BATCH_PAGE_SIZE + 1)}–
+                    {formatNumber(Math.min(currentBatchPage * BATCH_PAGE_SIZE, batchItems.length))} dari{' '}
+                    {formatNumber(batchItems.length)} hasil
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={currentBatchPage <= 1}
+                      onClick={() => setBatchPage((page) => Math.max(1, page - 1))}
+                    >
+                      Sebelumnya
+                    </Button>
+                    <span>{currentBatchPage} / {batchTotalPages}</span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={currentBatchPage >= batchTotalPages}
+                      onClick={() =>
+                        setBatchPage((page) => Math.min(batchTotalPages, page + 1))
+                      }
+                    >
+                      Berikutnya
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="py-12 text-center space-y-2">
+                <h2 className="font-display text-[16px] font-bold text-ink">
+                  Hasil Prediksi Batch
+                </h2>
+                <p className="text-[13px] text-ink-muted mt-1 max-w-md mx-auto leading-relaxed">
+                  Pilih file RFM, lalu jalankan prediksi untuk melihat segmen, skor loyalitas, level, dan rekomendasi setiap pelanggan.
+                </p>
+              </div>
+            )
           ) : !predResult ? (
             <div className="py-12 text-center">
               <h2 className="font-display text-[16px] font-bold text-ink">
